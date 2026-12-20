@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nse-trading-agent"
+version = "0.1.0"
+description = "Offline-first NSE cash-equity trading research foundation"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "pydantic>=2,<3",
+  "pandas>=2.2,<3",
+  "numpy>=1.26,<3",
+  "pyarrow>=18,<25",
+  "duckdb>=1.1,<2",
+  "tzdata>=2025.1",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8,<10",
+  "hypothesis>=6,<7",
+  "ruff>=0.9,<1",
+]
+
+[tool.setuptools.packages.find]
+include = ["trading*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

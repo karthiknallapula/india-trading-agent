@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+# Never track credentials, tokens, account IDs or local overrides
+.env
+.env.*
+*.pem
+*.key
+*.p12
+secrets/
+config/local/
+# Downloaded datasets, stores and generated research artifacts
+/data/
+/artifacts/
+/runs/
+/logs/
+*.duckdb
+*.duckdb.wal
+*.parquet
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
