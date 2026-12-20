@@ -291,3 +291,16 @@ Register trusted deterministic Python functions only. Plugins run in-process
 without sandboxing. Each version produces a separate research result. Conflicts
 are preserved for comparison. No orders, fills, sizing or price levels are
 generated. The fixture has no validated performance or financial assumptions.
+
+### Sprint 2 integration checks
+
+Run `uv run --locked pytest -q tests/test_pipeline.py` for the offline pipeline
+or `uv run --locked pytest -q -rs` for the full suite. Tests publish their own
+temporary datasets. No pre-existing data directory or credentials are needed.
+
+The replay checks compare independent publications and alter a future candle
+to verify earlier feature values, rankings and actions stay unchanged. Manifest
+and snapshot identities can change when source files change. The altered candle
+must change the fixture decision at release. Separate cases exercise late and
+missing inputs, invalidation, calendar gaps, held and pending positions, short
+eligibility and corrupt storage. These checks cover synthetic decisions only.
