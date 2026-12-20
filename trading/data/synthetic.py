@@ -5,7 +5,7 @@ import json
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 
 from trading.domain import (
     Candle,
@@ -78,6 +78,11 @@ def source_specification(seed: int, version: str = GENERATOR_VERSION) -> bytes:
 
 
 def generate_synthetic(seed: int = 42, *, extended: bool = False) -> SyntheticDataset:
+    with localcontext(Context(prec=34)):
+        return _generate(seed, extended)
+
+
+def _generate(seed: int, extended: bool) -> SyntheticDataset:
     version = EXTENDED if extended else GENERATOR_VERSION
     spec = source_specification(seed, version)
     source = SourceRecord(

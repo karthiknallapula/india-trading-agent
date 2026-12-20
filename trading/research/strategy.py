@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from hashlib import sha256
 from typing import Annotated, Literal, Self
 
@@ -22,6 +23,7 @@ class StrategyVersion(Model):
     source_commit: Annotated[str, Field(pattern="^[0-9a-f]{40}$")]
     features: tuple[FeatureSpec, ...]
     ttl_seconds: PositiveCount
+    comparison_policy: Literal["rsi-18-half-even-v1"] = "rsi-18-half-even-v1"
     directions: tuple[Direction, ...] = (Direction.LONG, Direction.SHORT)
     schedule: Literal["REPLAY_DECISION"] = "REPLAY_DECISION"
     mode: Literal["SYNTHETIC_ONLY"] = "SYNTHETIC_ONLY"
@@ -164,9 +166,11 @@ def rsi_fixture(features: tuple[Feature, ...]) -> Direction | None:
     """Synthetic branch-coverage rule. Exact ties or disagreement abstain."""
     if not features or any(f.spec.name != "rsi" or f.value is None for f in features):
         raise ValueError("Reference rule requires RSI")
-    if all(f.value > 50 for f in features):
+    context = Context(prec=34, rounding=ROUND_HALF_EVEN)
+    scores = [f.value.quantize(Decimal("1e-18"), context=context) for f in features]
+    if all(score > 50 for score in scores):
         return Direction.LONG
-    if all(f.value < 50 for f in features):
+    if all(score < 50 for score in scores):
         return Direction.SHORT
     return None
 

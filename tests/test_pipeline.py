@@ -2,14 +2,16 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, localcontext
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from trading.data.storage import publish_dataset
 from trading.data.synthetic import generate_synthetic
 from trading.domain import Candle
-from trading.domain.reference import Direction
+from trading.domain.reference import Direction, Eligibility
 from trading.research.scanner import ScanConfig, ScanReport, scan
 from trading.research.snapshot import FeatureSpec, build_snapshot
 from trading.research.strategy import (
@@ -37,10 +39,10 @@ def path(tmp_path_factory):
     return publish_dataset(tmp_path_factory.mktemp("pipeline"), generate_synthetic(extended=True))
 
 
-def replay(path, seconds, *, day=7, joined=False, position=None, pending=()):
+def replay(path, seconds, *, day=7, joined=False, position=None, pending=(), five_only=False):
     at = OPEN.replace(day=day) + timedelta(seconds=seconds)
     specs = (ONE, FIVE) if joined else (ONE,)
-    config = ScanConfig(capacity=2, specs=specs + EXTRA)
+    config = ScanConfig(capacity=2, specs=(FIVE,) if five_only else specs + EXTRA)
     report = scan(
         path, f"extended-{day}", at, config, held=(A,) if position else (), pending=pending
     )
@@ -48,7 +50,11 @@ def replay(path, seconds, *, day=7, joined=False, position=None, pending=()):
     registry = StrategyRegistry()
     registry.register(
         StrategyVersion(
-            name="fixture", version="v1", source_commit=VERSION, features=specs, ttl_seconds=10
+            name="fixture",
+            version="v1",
+            source_commit=VERSION,
+            features=(FIVE,) if five_only else specs,
+            ttl_seconds=10,
         ),
         rsi_fixture,
     )
@@ -110,7 +116,12 @@ def test_future_price_shock_cannot_change_past(path, tmp_path):
         )
     # Positive control: the shock must change the signal exactly on publication.
     for root in (path, changed):
-        assert replay(root, 661)[1][A].reason == "SNAPSHOT_UNAVAILABLE"
+        report, blocked = replay(root, 661)
+        assert blocked[A].reason == "SNAPSHOT_UNAVAILABLE"
+        row = report.rows[0]
+        assert "INPUT_GAP" in row.reasons
+        (gap,) = row.snapshot.gaps
+        assert gap.start_at == future and gap.reason == "NO_KNOWN_ROW"
     assert replay(path, 662)[1][A].action == "ENTER_SHORT"
     assert replay(changed, 662)[1][A].action == "ENTER_LONG"
 
@@ -171,10 +182,11 @@ def test_logical_keys_across_prefix_and_physical_rewrite(path, tmp_path, monkeyp
     monkeypatch.setattr(pq, "write_table", rewrite)
     rewritten = publish_dataset(tmp_path / "rewrite", data)
     original, signals = replay(path, 602, joined=True)
+    assert original.screen_key == "ca261b0d147d5fd41f45fde4988c23a658c6612083251ce97f44b40ec0fe072b"
     a = signals[A]
-    assert a.snapshot_key == "8605a8532526e0720afab251b8be970bd0c5d62a79917e60f9f28ac2053113ed"
-    assert a.decision_key == "9985caeaa96e089bd3e532bac423339c2dc5cb788e8c85d02f2c67f4d2a26635"
-    assert a.signal_key == "53c4d5c33c5562de2fc77e17f78e142b40b4cc7980d82b51a0a101288dc9d909"
+    assert a.snapshot_key == "0758e7024a5401a60f392b47abf05cbefd85c65058b51e8089551f3878f1582a"
+    assert a.decision_key == "c66d07ed256232c642063b3b15e91bf5f8c48a1b51cd96280679329bc80af048"
+    assert a.signal_key == "a4e216e5171282385c58ab075d134dbd2c4bb29aa999e4c4829b5770193a6e74"
     for variant in (prefix, rewritten):
         report, results = replay(variant, 602, joined=True)
         assert report.manifest_hash != original.manifest_hash
@@ -185,3 +197,164 @@ def test_logical_keys_across_prefix_and_physical_rewrite(path, tmp_path, monkeyp
             assert signals[key].decision_key == results[key].decision_key
         assert results[A].signal_key == a.signal_key
         assert results[A].snapshot_key == a.snapshot_key
+
+
+def equivalent(left, right):
+    a, signals = left
+    b, others = right
+    assert a.screen_key == b.screen_key and a.watchlist == b.watchlist
+    for x, y in zip(a.rows, b.rows, strict=True):
+        assert x.model_dump(exclude={"snapshot"}) == y.model_dump(exclude={"snapshot"})
+        assert (x.snapshot.snapshot_key if x.snapshot else None) == (
+            y.snapshot.snapshot_key if y.snapshot else None
+        )
+    for k in signals:
+        assert signals[k].model_dump(exclude={"snapshot_id"}) == others[k].model_dump(
+            exclude={"snapshot_id"}
+        )
+
+
+def test_decimal_isolation(path, tmp_path):
+    baseline = replay(path, 602, joined=True)
+    with localcontext() as ctx:
+        ctx.prec = 3
+        ctx.rounding = ROUND_DOWN
+        other = publish_dataset(tmp_path, generate_synthetic(extended=True))
+        assert replay(other, 602, joined=True) == baseline
+
+
+def test_restatement_and_invalidation(path, tmp_path):
+    data = generate_synthetic(extended=True)
+    original = publish_dataset(
+        tmp_path, replace(data, candles=tuple(c for c in data.candles if not c.revision))
+    )
+    for release, index in [(1380, 19), (3180, 49)]:
+        before = release - 0.000001
+        # Compare against a history omitting only revisions at and after this event.
+        prior = (
+            original
+            if index == 19
+            else publish_dataset(
+                tmp_path / "prior",
+                replace(
+                    data,
+                    candles=tuple(
+                        c
+                        for c in data.candles
+                        if not c.revision or c.available_at < OPEN + timedelta(seconds=release)
+                    ),
+                ),
+            )
+        )
+        equivalent(replay(path, before, five_only=True), replay(prior, before, five_only=True))
+        changed, after = replay(path, release, five_only=True)
+        control, old = replay(prior, release, five_only=True)
+        assert after[B].decision_key != old[B].decision_key
+        snap = changed.rows[1].snapshot
+        start = OPEN + timedelta(minutes=index)
+        assert any(r.start_at == start and not r.revision for r in control.rows[1].snapshot.inputs)
+        if index == 19:
+            assert any(r.start_at == start and r.revision == 1 for r in snap.inputs)
+            assert (
+                snap.features[0].value == 100 and control.rows[1].snapshot.features[0].value == 50
+            )
+        else:
+            (gap,) = snap.gaps
+            assert (gap.start_at, gap.reason, gap.revision) == (start, "SUSPECT", 1)
+            for t in (3180.000001, 3302, 4802):
+                current = replay(path, t)[0].rows[1].snapshot
+                assert not any(r.start_at == start for r in current.inputs)
+                for f in current.features:
+                    if f.spec.name in ("rsi", "ema", "atr", "vwap_proxy"):
+                        assert f.reason == "INPUT_GAP"
+
+
+def test_eligibility_publications(path, tmp_path):
+    data = generate_synthetic(extended=True)
+    alpha, beta = data.eligibility
+
+    def fact(s, allowed):
+        status = Eligibility.ELIGIBLE if allowed else Eligibility.INELIGIBLE
+        return alpha.model_copy(
+            update=dict(
+                available_at=OPEN + timedelta(seconds=s),
+                effective_from=OPEN,
+                long=status,
+                short=status,
+            )
+        )
+
+    revoke, restore = fact(183, False), fact(184, True)
+
+    def history(name, *facts):
+        return publish_dataset(tmp_path / name, replace(data, eligibility=(beta, *facts)))
+
+    revised = history("changes", restore, alpha, revoke)
+    equivalent(replay(path, 182.999999), replay(revised, 182.999999))
+    at, blocked = replay(revised, 183)
+    assert A not in at.watchlist and blocked[A].reason == "NOT_WATCHED"
+    assert replay(revised, 183, position=Direction.LONG)[1][A].action == "EXIT_LONG"
+    assert replay(revised, 184)[1][A].action == "ENTER_SHORT"
+    for variant in (history("unknown"), history("opened_blocked", fact(0, False), restore)):
+        assert A not in replay(variant, 185)[0].watchlist
+        assert replay(variant, 185, position=Direction.LONG)[1][A].action == "EXIT_LONG"
+    with pytest.raises(ValueError, match="Ambiguous eligibility"):
+        history("ambiguous", alpha, revoke, fact(183, True))
+    bounded = revoke.model_copy(update={"effective_to": OPEN + timedelta(seconds=184)})
+    assert replay(history("bounded", alpha, bounded), 184)[1][A].action == "ENTER_SHORT"
+
+
+def test_cross_symbol_and_calendar(path, tmp_path):
+    data = generate_synthetic(extended=True)
+
+    def boost(day):
+        return publish_dataset(
+            tmp_path / str(day),
+            replace(
+                data,
+                candles=tuple(
+                    c.model_copy(update={"volume": 10**8})
+                    if c.instrument_id == B
+                    and c.start_at.day == day
+                    and (day == 6 or c.start_at >= OPEN + timedelta(minutes=10))
+                    else c
+                    for c in data.candles
+                ),
+            ),
+        )
+
+    future = boost(7)
+    baseline = replay(path, 602)
+    equivalent(baseline, replay(future, 602))
+    _, original = replay(path, 662)
+    _, changed = replay(future, 662)
+    assert original[A].decision_key == changed[A].decision_key
+    assert original[B].decision_key != changed[B].decision_key
+    assert baseline[0].rows[1].rank == 2
+    assert replay(boost(6), 602)[0].rows[1].rank == 1
+    prefix = publish_dataset(
+        tmp_path / "calendar",
+        replace(
+            data,
+            sessions=tuple(s for s in data.sessions if s.trade_date.day < 7),
+            candles=tuple(c for c in data.candles if c.start_at.day < 7),
+        ),
+    )
+    equivalent(replay(path, 602, day=6), replay(prefix, 602, day=6))
+
+
+@settings(max_examples=6, deadline=None, derandomize=True)
+@given(minute=st.integers(4, 55), delta=st.sampled_from([-1, 0, 1]))
+def test_release_prefix(path, tmp_path_factory, minute, delta):
+    data = generate_synthetic(extended=True)
+    cut = OPEN + timedelta(minutes=minute, seconds=2, microseconds=delta)
+    prefix = publish_dataset(
+        tmp_path_factory.mktemp("cut"),
+        replace(
+            data,
+            eligibility=tuple(e for e in data.eligibility if e.available_at <= cut),
+            candles=tuple(c for c in data.candles if c.available_at <= cut),
+        ),
+    )
+    for seconds in (182, (cut - OPEN).total_seconds()):
+        equivalent(replay(path, seconds), replay(prefix, seconds))

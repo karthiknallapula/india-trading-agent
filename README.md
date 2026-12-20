@@ -359,3 +359,29 @@ strictly before 03:49:00. Its earliest possible full bar starts at 03:49:00.
 Expiry limits activation only. The bar bound uses actual check time, requires a
 whole minute before or ending at close, and implies neither a fill nor an order
 lifetime. No execution, entry claim or durable event loop runs in this module.
+
+### RC-3 numerical and point-in-time contracts
+
+Regenerate serialized snapshots, scans, decisions and cached keys together.
+Existing synthetic Parquet fixtures remain readable. Snapshot keys include gap
+evidence, screen keys include both eligibility selections, and strategy identity
+includes the RSI comparison policy. Keep old and new replay runs separate.
+
+- One synthetic eligibility publication per instrument and UTC instant is allowed.
+  The publication time versions the fact. Select the latest known fact covering
+  the instant in its half-open effective interval, independently at session open
+  and decision time. An entry needs directional permission at both. A restoration
+  can reinstate an opening permission. Unknown or missing facts block entries.
+  Observed candles and independent held-position exit evaluation remain available.
+- FeatureSnapshot.gaps lists unique affected minute starts in closed windows.
+  NO_KNOWN_ROW covers missing and still-unpublished minutes without revealing
+  future arrivals. INCOMPLETE and SUSPECT include the latest known revision.
+- rsi-18-half-even-v1 compares each RSI to 50 after half-even rounding to 18
+  decimal places. Values within 5e-19 of 50 inclusive abstain. Stored indicators
+  retain their 34-digit computation. No price or money uses this comparison.
+- Fraction tests compare final readings to exact rational formulas on bounded
+  generated series with absolute error at most 1e-30 times max(1, abs(expected)).
+  Aggregates, directions, gap times and identity keys require exact equality.
+  Run uv run --locked pytest -q -rs --hypothesis-show-statistics for generated
+  example counts. Prefix checks sample two instants per cut in the extended
+  fixture. They do not establish invariance for arbitrary data providers.

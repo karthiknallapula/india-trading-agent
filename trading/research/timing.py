@@ -120,6 +120,7 @@ class ReplayClock(Model):
             or fresh.segment_close != original.segment_close
             or fresh.config_version != original.config_version
             or fresh.algorithm_version != c.algorithm_version
+            or fresh.gaps != original.gaps
             or fresh.inputs != original.inputs
             or fresh.features != original.features
         ):

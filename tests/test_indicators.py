@@ -4,13 +4,21 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from decimal import localcontext
+from fractions import Fraction
+from itertools import pairwise
+from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from trading.data.storage import publish_dataset
 from trading.data.synthetic import generate_synthetic
-from trading.research.aggregation import Bar, Window, aggregate_as_of
+from trading.domain.reference import Direction, SegmentKind, SessionSegment
+from trading.research.aggregation import Bar, Window, _windows, aggregate_as_of
 from trading.research.indicators import GAP, WARMUP, indicators
+from trading.research.snapshot import Feature, FeatureSpec
+from trading.research.strategy import rsi_fixture
 
 
 def series(prices, volumes):
@@ -127,3 +135,96 @@ def test_revision_replay(path):
     assert before[-1].ema != after[-1].ema
     assert before[-1].vwap_proxy != after[-1].vwap_proxy
     assert indicators(replay(path, 7, 3180, "BETA")[5], 2)[-1].ema == GAP
+
+
+def test_rsi_comparison_policy():
+    rows = series([10, 10, 8, 10], [1] * 4)
+    reading = indicators(rows, 3)[-1].rsi
+    f = Feature(
+        spec=FeatureSpec(minutes=1, name="rsi", period=3),
+        window_end=rows[-1].end_at,
+        input_count=4,
+        value=reading.value,
+        reason=None,
+    )
+    assert rsi_fixture((f,)) is None
+    for value, side in [
+        ("50.0000000000000000005", None),
+        ("49.9999999999999999995", None),
+        ("50.00000000000000000051", Direction.LONG),
+        ("49.99999999999999999949", Direction.SHORT),
+        ("0", Direction.SHORT),
+        ("100", Direction.LONG),
+    ]:
+        assert rsi_fixture((f.model_copy(update={"value": D(value)}),)) == side
+
+
+def smoothed(values, n, weight):
+    # Exact closed-form weighted sum, independent of the incremental Decimal update.
+    tail = values[n:]
+    decay = 1 - weight
+    return Fraction(sum(values[:n]), n) * decay ** len(tail) + sum(
+        weight * x * decay**i for i, x in enumerate(reversed(tail))
+    )
+
+
+@settings(max_examples=64, derandomize=True, deadline=None)
+@given(
+    st.lists(st.tuples(st.integers(2, 10**7), st.integers(1, 10**5)), min_size=10, max_size=20),
+    st.integers(1, 8),
+)
+def test_fraction_oracle(points, n):
+    prices, volumes = zip(*points, strict=True)
+    rows = series(prices, volumes)
+    result = indicators(rows, n)[-1]
+    deltas = [b - a for a, b in pairwise(prices)]
+    gains = smoothed([max(0, x) for x in deltas], n, Fraction(1, n))
+    losses = smoothed([max(0, -x) for x in deltas], n, Fraction(1, n))
+    ranges = [2] + [max(2, 1 + abs(x)) for x in deltas]
+    expected = dict(
+        sma=Fraction(sum(prices[-n:]), n),
+        ema=smoothed(prices, n, Fraction(2, n + 1)),
+        atr=smoothed(ranges, n, Fraction(1, n)),
+        rsi=100 * gains / (gains + losses) if gains + losses else Fraction(50),
+        vwap_proxy=Fraction(sum(p * v for p, v in points), sum(volumes)),
+        volume_ratio=Fraction(volumes[-1] * n, sum(volumes[-1 - n : -1])),
+    )
+    for name, exact in expected.items():
+        actual = Fraction(getattr(result, name).value)
+        assert abs(actual - exact) <= max(1, abs(exact)) * Fraction(1, 10**30), name
+
+
+@settings(max_examples=32, derandomize=True, deadline=None)
+@given(st.lists(st.integers(2, 10**6), min_size=10, max_size=10), st.integers(0, 9))
+def test_aggregation_oracle(prices, hole):
+    rows = series(prices, list(range(1, 11)))
+    first = rows[0]
+    end = rows[-1].end_at
+    session = SimpleNamespace(
+        session_id=first.session_id,
+        segments=(
+            SessionSegment(kind=SegmentKind.CONTINUOUS, open_at=first.start_at, close_at=end),
+        ),
+    )
+    candles = {w.start_at: w.bar.inputs[0] for w in rows}
+
+    def aggregate():
+        return _windows(session, first.instrument_id, end, 5, candles)
+
+    complete = aggregate()
+    for i, w in enumerate(complete):
+        ps = prices[i * 5 : i * 5 + 5]
+        b = w.bar
+        assert (b.open, b.high, b.low, b.close, b.volume, b.available_at) == (
+            ps[0],
+            max(ps) + 1,
+            min(ps) - 1,
+            ps[-1],
+            15 + 25 * i,
+            w.end_at,
+        )
+    del candles[rows[hole].start_at]
+    partial = aggregate()
+    assert partial[hole // 5].missing == (rows[hole].start_at,)
+    assert partial[hole // 5].bar is None
+    assert partial[1 - hole // 5] == complete[1 - hole // 5]

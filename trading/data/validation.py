@@ -71,7 +71,9 @@ def _unique(records, field: str) -> dict:
 
 
 def _on_tick(price: Decimal, tick: Decimal) -> bool:
-    return price % tick == 0
+    p, q = price.as_integer_ratio()
+    a, b = tick.as_integer_ratio()
+    return (p * b) % (q * a) == 0
 
 
 def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
@@ -96,16 +98,19 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
         sha256=source.source_sha256,
     )
     instruments = _unique(dataset.instruments, "instrument_id")
-    eligibility = _unique(dataset.eligibility, "instrument_id")
+    # Publication timestamp versions each instrument's synthetic facts.
+    seen = set()
+    for fact in dataset.eligibility:
+        if fact.instrument_id not in instruments:
+            raise ValueError("Unknown eligibility instrument")
+        key = (fact.instrument_id, fact.available_at)
+        if key in seen:
+            raise ValueError("Ambiguous eligibility publication")
+        seen.add(key)
     sessions = _unique(dataset.sessions, "session_id")
     _unique(dataset.sessions, "trade_date")
-    if (
-        not instruments
-        or set(instruments) != set(eligibility)
-        or not sessions
-        or not dataset.candles
-    ):
-        raise ValueError("Missing instrument, eligibility or session reference records")
+    if not instruments or not sessions or not dataset.candles:
+        raise ValueError("Missing instrument or session reference records")
     for record in (*dataset.instruments, *dataset.eligibility, *dataset.sessions, *dataset.candles):
         type(record).model_validate(record.model_dump())
         if record.provenance != provenance:
@@ -135,13 +140,10 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
             raise ValueError("Unknown instrument/session, or candle outside aligned calendar slots")
         instrument = instruments[candle.instrument_id]
         session = sessions[candle.context.session_id]
-        elig = eligibility[candle.instrument_id]
         if not instrument.known_and_effective(candle.start_at, candle.available_at):
             raise ValueError(
                 "Instrument reference not effective/known when candle became available"
             )
-        if not elig.known_and_effective(candle.start_at, candle.available_at):
-            raise ValueError("Eligibility reference not effective/known at candle availability")
         if session.available_at > candle.available_at:
             raise ValueError("Session not known at candle availability")
         if candle.context.scope_id != "synthetic:m1" or candle.context.run_id != run_name(

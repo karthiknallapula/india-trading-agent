@@ -6,7 +6,7 @@ import shutil
 import tempfile
 from collections import defaultdict
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
 
 import duckdb
@@ -77,7 +77,7 @@ def _hash_file(path: Path) -> str:
 def exact_price(value: Decimal) -> Decimal:
     """Parquet representation must not round or silently truncate prices."""
     try:
-        quantized = value.quantize(Decimal("0.0001"))
+        quantized = value.quantize(Decimal("0.0001"), context=Context(prec=18))
     except InvalidOperation as exc:
         raise ValueError("Price cannot be represented as decimal128(18,4)") from exc
     if quantized != value or not Decimal("0") < quantized < Decimal("100000000000000"):

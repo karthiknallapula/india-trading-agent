@@ -64,7 +64,20 @@ class InputRef(Model):
     content_key: Sha256
 
 
+class Gap(Model):
+    start_at: UtcTimestamp
+    reason: Literal["NO_KNOWN_ROW", "INCOMPLETE", "SUSPECT"]
+    revision: Count | None
+
+    @model_validator(mode="after")
+    def check(self):
+        if (self.revision is None) != (self.reason == "NO_KNOWN_ROW"):
+            raise ValueError("Invalid gap revision")
+        return self
+
+
 class Payload(Model):
+    gaps: tuple[Gap, ...]
     identity_version: Literal["replay-v1"] = "replay-v1"
     context: ReplayContext
     instrument_id: Identifier
@@ -110,6 +123,17 @@ class Payload(Model):
             ):
                 raise ValueError("Incorrect window boundary")
         times = [r.start_at for r in self.inputs]
+        missing = [g.start_at for g in self.gaps]
+        if (
+            missing != sorted(set(missing))
+            or set(times).intersection(missing)
+            or any(
+                not self.segment_open <= t <= self.as_of - MINUTE
+                or (t - self.segment_open) % MINUTE
+                for t in missing
+            )
+        ):
+            raise ValueError("Invalid gap times")
         if times != sorted(set(times)) or any(
             not (
                 self.segment_open <= r.start_at
@@ -200,6 +224,30 @@ def build_snapshot(
     windows = {
         n: tuple(w for w in rows if w.segment_open == seg.open_at) for n, rows in data.items()
     }
+    missing = {start for rows in windows.values() for w in rows for start in w.missing}
+    known = {}
+    for c in dataset.candles:
+        if (
+            c.instrument_id == instrument_id
+            and c.context.session_id == session_id
+            and c.start_at in missing
+            and c.available_at <= t
+            and c.end_at <= t
+            and (c.start_at not in known or known[c.start_at].revision < c.revision)
+        ):
+            known[c.start_at] = c
+    gaps = tuple(
+        Gap(
+            start_at=start,
+            revision=known[start].revision if start in known else None,
+            reason="NO_KNOWN_ROW"
+            if start not in known
+            else "INCOMPLETE"
+            if not known[start].is_complete
+            else "SUSPECT",
+        )
+        for start in sorted(missing)
+    )
     candles = {
         c.start_at: c for rows in windows.values() for w in rows if w.bar for c in w.bar.inputs
     }
@@ -248,6 +296,7 @@ def build_snapshot(
         recorded_at=t,
     )
     payload = Payload(
+        gaps=gaps,
         context=context,
         instrument_id=instrument_id,
         segment_open=seg.open_at,

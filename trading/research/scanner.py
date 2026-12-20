@@ -173,7 +173,21 @@ def scan(
             if c.context.session_id == prior.session_id:
                 history[c.instrument_id].append(c)
     instruments = {i.instrument_id: i for i in data.instruments if i.available_at <= t}
-    eligibility = {e.instrument_id: e for e in data.eligibility}
+    history_by_id = defaultdict(list)
+    for fact in data.eligibility:
+        if fact.available_at <= t:
+            history_by_id[fact.instrument_id].append(fact)
+
+    def latest(key, at):
+        return max(
+            (e for e in history_by_id[key] if e.known_and_effective(at, at)),
+            key=lambda e: e.available_at,
+            default=None,
+        )
+
+    eligibility = {
+        k: (latest(k, current.open_at), latest(k, t)) for k in instruments.keys() | set(reserved)
+    }
     universe = sorted(set(instruments) | set(reserved))
     reasons = defaultdict(list)
     directions = {}
@@ -181,7 +195,7 @@ def scan(
     passed = {}
     for key in universe:
         inst = instruments.get(key)
-        ref = eligibility.get(key)
+        opening, now = eligibility[key]
         issues = reasons[key]
         directions[key] = ()
         if (
@@ -195,7 +209,10 @@ def scan(
         directions[key] = tuple(
             d
             for d in Direction
-            if ref and all(ref.permits_research(d, at, at) for at in (current.open_at, t))
+            if opening
+            and now
+            and opening.permits_research(d, current.open_at, current.open_at)
+            and now.permits_research(d, t, t)
         )
         for d in Direction:
             if d not in directions[key]:
@@ -285,7 +302,7 @@ def scan(
             (
                 k,
                 reference(instruments.get(k)),
-                reference(eligibility.get(k)),
+                tuple(reference(e) for e in eligibility[k]),
                 tuple(candle_key(c) for c in history[k]) if directions[k] else (),
                 directions[k],
                 metrics.get(k),
