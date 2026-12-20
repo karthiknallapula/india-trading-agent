@@ -41,8 +41,10 @@ class SourceRecord(Model):
     def validate_origin(self) -> Self:
         if self.kind is SourceKind.SYNTHETIC:
             if (
-                self.generator_id is None or self.generator_version is None
-                or self.seed is None or self.source_url is not None
+                self.generator_id is None
+                or self.generator_version is None
+                or self.seed is None
+                or self.source_url is not None
             ):
                 raise ValueError(
                     "Synthetic inputs require generator/version/seed and no source URL"
@@ -68,7 +70,9 @@ class DatasetArtifact(Model):
     def safe_relative_path(cls, value: str) -> str:
         path = PurePosixPath(value)
         if (
-            path.is_absolute() or "\\" in value or ":" in value
+            path.is_absolute()
+            or "\\" in value
+            or ":" in value
             or any(part in ("", ".", "..") for part in value.split("/"))
         ):
             raise ValueError("Artifact path must be a safe relative POSIX path")
@@ -102,8 +106,10 @@ class DatasetManifest(Model):
                 raise ValueError("Duplicate manifest source or artifact identity/path")
         if sum(artifact.row_count for artifact in self.artifacts) != self.total_rows:
             raise ValueError("Artifact row counts do not reconcile to manifest total")
-        if self.interval_sec is not None and self.interval_sec < 86400 and any(
-            source.kind != SourceKind.SYNTHETIC for source in self.sources
+        if (
+            self.interval_sec is not None
+            and self.interval_sec < 86400
+            and any(source.kind != SourceKind.SYNTHETIC for source in self.sources)
         ):
             raise ValueError("M1 intraday datasets must be synthetic")
         return self

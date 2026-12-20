@@ -1,1 +1,1 @@
-"""Validated data and local storage boundary; implementation pending."""
+"""Offline synthetic fixture generation, validation and local historical storage."""

@@ -56,8 +56,11 @@ class Model(BaseModel):
     """No undeclared fields, no mutable collections, no implicit scalar coercion."""
 
     model_config = ConfigDict(
-        strict=True, frozen=True, extra="forbid",
-        validate_default=True, revalidate_instances="always"
+        strict=True,
+        frozen=True,
+        extra="forbid",
+        validate_default=True,
+        revalidate_instances="always",
     )
     schema_version: Literal[1] = 1
 

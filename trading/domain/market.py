@@ -60,10 +60,7 @@ class Candle(Model):
             raise ValueError("Completed candle cannot have an incomplete flag")
         if len(set(self.quality_flags)) != len(self.quality_flags):
             raise ValueError("Duplicate quality flags")
-        if (
-            self.provenance.source_kind != SourceKind.SYNTHETIC
-            and self.interval_sec < 86400
-        ):
+        if self.provenance.source_kind != SourceKind.SYNTHETIC and self.interval_sec < 86400:
             raise ValueError("M1 intraday candles must be synthetic")
         synthetic = self.provenance.source_kind == SourceKind.SYNTHETIC
         if synthetic != self.instrument_id.startswith("syn:"):
@@ -110,9 +107,8 @@ class MarketEvent(Model):
 
     @model_validator(mode="after")
     def validate_event(self) -> Self:
-        if (
-            self.provenance.source_kind != SourceKind.SYNTHETIC
-            or not self.instrument_id.startswith("syn:")
+        if self.provenance.source_kind != SourceKind.SYNTHETIC or not self.instrument_id.startswith(
+            "syn:"
         ):
             raise ValueError("M1 market events must be synthetic")
         if self.exchange_time is not None and self.exchange_time > self.received_at:

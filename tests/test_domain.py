@@ -41,45 +41,74 @@ SYNTH = Provenance(
     sha256=HASH,
 )
 CTX = ReplayContext(
-    scope_id="synthetic:test", run_id="run-1", session_id="session-1",
-    trace_id="trace-1", recorded_at=LATER,
+    scope_id="synthetic:test",
+    run_id="run-1",
+    session_id="session-1",
+    trace_id="trace-1",
+    recorded_at=LATER,
 )
 
 
 def instrument(**changes):
     fields = dict(
-        instrument_id="syn:ABC", symbol="SYNABC", series="EQ",
-        tick_size=Decimal("0.05"), lot_size=1, status=InstrumentStatus.ACTIVE,
-        effective_from=START, available_at=START, provenance=SYNTH,
+        instrument_id="syn:ABC",
+        symbol="SYNABC",
+        series="EQ",
+        tick_size=Decimal("0.05"),
+        lot_size=1,
+        status=InstrumentStatus.ACTIVE,
+        effective_from=START,
+        available_at=START,
+        provenance=SYNTH,
     )
     return Instrument(**(fields | changes))
 
 
 def eligibility(**changes):
     fields = dict(
-        instrument_id="syn:ABC", long=Eligibility.ELIGIBLE, short=Eligibility.ELIGIBLE,
-        short_research_screen=Eligibility.ELIGIBLE, reason="Synthetic fixture",
-        effective_from=START, effective_to=LATER, available_at=END, provenance=SYNTH,
+        instrument_id="syn:ABC",
+        long=Eligibility.ELIGIBLE,
+        short=Eligibility.ELIGIBLE,
+        short_research_screen=Eligibility.ELIGIBLE,
+        reason="Synthetic fixture",
+        effective_from=START,
+        effective_to=LATER,
+        available_at=END,
+        provenance=SYNTH,
     )
     return EligibilitySnapshot(**(fields | changes))
 
 
 def candle(**changes):
     fields = dict(
-        context=CTX, instrument_id="syn:ABC", interval_sec=60,
-        start_at=START, end_at=END, available_at=END,
-        open=Decimal("100.10"), high=Decimal("101.30"),
-        low=Decimal("99.75"), close=Decimal("100.50"),
-        volume=200, provenance=SYNTH, is_complete=True,
+        context=CTX,
+        instrument_id="syn:ABC",
+        interval_sec=60,
+        start_at=START,
+        end_at=END,
+        available_at=END,
+        open=Decimal("100.10"),
+        high=Decimal("101.30"),
+        low=Decimal("99.75"),
+        close=Decimal("100.50"),
+        volume=200,
+        provenance=SYNTH,
+        is_complete=True,
     )
     return Candle(**(fields | changes))
 
 
 def market_event(**changes):
     fields = dict(
-        context=CTX, instrument_id="syn:ABC", kind=EventKind.QUOTE,
-        provenance=SYNTH, exchange_time=START, received_at=START,
-        available_at=END, bid=Decimal("100.00"), ask=Decimal("100.05"),
+        context=CTX,
+        instrument_id="syn:ABC",
+        kind=EventKind.QUOTE,
+        provenance=SYNTH,
+        exchange_time=START,
+        received_at=START,
+        available_at=END,
+        bid=Decimal("100.00"),
+        ask=Decimal("100.05"),
     )
     return MarketEvent(**(fields | changes))
 
@@ -87,28 +116,48 @@ def market_event(**changes):
 def session(**changes):
     seg = SessionSegment(kind=SegmentKind.CONTINUOUS, open_at=START, close_at=END)
     fields = dict(
-        session_id="session-1", trade_date=date(2026, 1, 5),
-        kind=SessionKind.REGULAR, available_at=START-timedelta(days=1),
-        provenance=SYNTH, open_at=START, close_at=END, segments=(seg,),
+        session_id="session-1",
+        trade_date=date(2026, 1, 5),
+        kind=SessionKind.REGULAR,
+        available_at=START - timedelta(days=1),
+        provenance=SYNTH,
+        open_at=START,
+        close_at=END,
+        segments=(seg,),
     )
     return MarketSession(**(fields | changes))
 
 
 def manifest(**changes):
     source = SourceRecord(
-        source_id="generated", kind=SourceKind.SYNTHETIC, retrieved_at=START,
-        source_sha256=HASH, generator_id="fixture", generator_version="v1", seed=0,
-        rights_status=RightsStatus.PERMITTED, terms_reference="Generated for this test",
+        source_id="generated",
+        kind=SourceKind.SYNTHETIC,
+        retrieved_at=START,
+        source_sha256=HASH,
+        generator_id="fixture",
+        generator_version="v1",
+        seed=0,
+        rights_status=RightsStatus.PERMITTED,
+        terms_reference="Generated for this test",
     )
     artifact = DatasetArtifact(
-        artifact_id="partition-1", revision=0, relative_path="fixture/part-0.parquet",
-        sha256=HASH, row_count=2,
+        artifact_id="partition-1",
+        revision=0,
+        relative_path="fixture/part-0.parquet",
+        sha256=HASH,
+        row_count=2,
     )
     fields = dict(
-        dataset_id="fixture", artifact_version="v1", sources=(source,),
-        artifacts=(artifact,), coverage_start=START, coverage_end=END,
-        coverage_note="Synthetic", available_at_convention="Completed bar + delay",
-        interval_sec=60, total_rows=2,
+        dataset_id="fixture",
+        artifact_version="v1",
+        sources=(source,),
+        artifacts=(artifact,),
+        coverage_start=START,
+        coverage_end=END,
+        coverage_note="Synthetic",
+        available_at_convention="Completed bar + delay",
+        interval_sec=60,
+        total_rows=2,
     )
     return DatasetManifest(**(fields | changes))
 
@@ -143,8 +192,9 @@ class ReferenceTests(unittest.TestCase):
 
     def test_unknown_short_screen_blocks(self):
         self.assertFalse(
-            eligibility(short_research_screen=Eligibility.UNKNOWN)
-            .permits_research(Direction.SHORT, END, END)
+            eligibility(short_research_screen=Eligibility.UNKNOWN).permits_research(
+                Direction.SHORT, END, END
+            )
         )
 
     def test_eligibility_provenance_matches_identity(self):
@@ -162,7 +212,7 @@ class ReferenceTests(unittest.TestCase):
     def test_calendar_rejects_overlapping_segments(self):
         a = SessionSegment(kind=SegmentKind.CONTINUOUS, open_at=START, close_at=END)
         b = SessionSegment(
-            kind=SegmentKind.CONTINUOUS, open_at=START+timedelta(seconds=1), close_at=LATER
+            kind=SegmentKind.CONTINUOUS, open_at=START + timedelta(seconds=1), close_at=LATER
         )
         with self.assertRaises(ValidationError):
             session(segments=(a, b), close_at=LATER)
@@ -217,7 +267,9 @@ class MarketTests(unittest.TestCase):
 
     def test_late_correction_cannot_be_seen_early(self):
         value = candle(
-            revision=1, available_at=LATER, quality_flags=(QualityFlag.CORRECTED,),
+            revision=1,
+            available_at=LATER,
+            quality_flags=(QualityFlag.CORRECTED,),
         )
         self.assertFalse(value.visible_as_of(END))
         self.assertTrue(value.visible_as_of(LATER))
@@ -241,8 +293,10 @@ class MarketTests(unittest.TestCase):
 
     def test_reject_real_intraday_data(self):
         real = Provenance(
-            source_id="public-reference", source_kind=SourceKind.PUBLIC_REFERENCE,
-            artifact_id="source", sha256=HASH,
+            source_id="public-reference",
+            source_kind=SourceKind.PUBLIC_REFERENCE,
+            artifact_id="source",
+            sha256=HASH,
         )
         with self.assertRaises(ValidationError):
             candle(provenance=real)
@@ -313,8 +367,10 @@ class ManifestTests(unittest.TestCase):
     def test_public_reference_requires_source_url(self):
         source = manifest().sources[0]
         data = source.model_dump() | {
-            "kind": SourceKind.PUBLIC_REFERENCE, "generator_id": None,
-            "generator_version": None, "seed": None,
+            "kind": SourceKind.PUBLIC_REFERENCE,
+            "generator_id": None,
+            "generator_version": None,
+            "seed": None,
         }
         for url in (None, "http://example.com/a", "https://u:p@example.com/a"):
             with self.subTest(url=url), self.assertRaises(ValidationError):

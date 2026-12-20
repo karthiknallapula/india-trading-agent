@@ -4,39 +4,89 @@ Private personal-trading research project. Current milestone: M1, Sprint 1.
 
 ## Safety boundary
 
-Research-only starter. NSE cash equities only, both long and eligible intraday short research. No F&O, Groww credentials, SDK, broker calls, live orders, model API, dashboard, deployment or subscriptions. All intraday datasets used during M1 are synthetic. Permitted public daily/reference datasets require documented rights and source provenance; if uncertain, use synthetic data.
+Research-only foundation. NSE cash equities only, both long and eligible intraday
+short research. No F&O, Groww credentials, SDK, broker calls, live orders, model
+API, dashboard, deployment or subscriptions. All intraday datasets used during
+M1 are synthetic. Permitted public daily/reference datasets require documented
+rights and provenance; no public data connector is implemented.
 
-Sprint 1 includes the project scaffold and versioned, validated domain models, not an implemented trading system. The living project master document is the authoritative decision and review record.
+The project master document is the authoritative decision and review record.
 
-## Local setup (proposed; lock/install validation pending)
+## Reproducible local development
 
-Python 3.12 and uv; use the commands below after verifying package access and resolving the dependency lock.
+Python 3.12 and uv. The checked-in `uv.lock` is the resolved dependency graph
+(including hashes and platform markers); use `--locked` so it is not modified
+implicitly. The locked environment was installed and tested on Linux; run the
+same checks on Windows before claiming platform compatibility.
 
 ```sh
-uv lock
 uv sync --locked
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
+uv run --locked pytest -q
+uv run --locked ruff check .
+uv run --locked ruff format --check .
 ```
 
-With Pydantic v2 and tzdata available, the synthetic domain and bootstrap tests also run through the standard library test runner:
+Only regenerate the lock deliberately, then rerun checks and review the diff.
+Never commit virtual environments, generated datasets, keys, account information
+or research outputs. No broker or AI dependency is needed.
+
+## Offline synthetic data workflow
+
+The fixture generator uses two fictional instruments, a deliberately shortened
+fictional regular session, a special session, a non-trading day and an unknown
+calendar day. These are **not** actual NSE market hours or exchange data. The
+seed fixes prices, volume and publication times. The fixture intentionally
+includes missing, incomplete, delayed and revised bars, including a revision
+that invalidates a previously valid candle.
 
 ```sh
-python -m unittest discover -s tests -v
+uv run --locked python -m trading.data generate --root data --seed 42
+uv run --locked python -m trading.data inspect data/synthetic-nse-v1/seed-42
+uv run --locked python -m trading.data query data/synthetic-nse-v1/seed-42 --as-of 2026-01-05T03:52:00+00:00 --instrument syn:ALPHA
 ```
 
-Commit the reviewed uv.lock once dependency resolution and test runs succeed. Do not commit virtual environments, actual market data, secret files or local research outputs.
+The first command publishes an immutable version. Reusing an existing seed
+under the same root is refused; use another root for reproducibility checks.
+Contents under the generated version directory:
+
+```text
+raw/generator.json
+reference/reference.json
+normalized/interval_sec=60/trade_date=YYYY-MM-DD/part-000.parquet
+manifest.json
+```
+
+For seed 42 there are 26 expected instrument/interval slots, 25 observed slots,
+27 stored candle revisions and 23 usable latest candles after all publications.
+The manifest counts all artifacts (including source specification and reference
+records), not only candles. Missing and incomplete observations are never made up.
+
+The pipeline verifies reference identity and effective/known times, calendar
+alignment, tick-size consistency, scope, provenance, unique traces, contiguous
+revisions and chronological publication. The manifest records source and artifact
+SHA-256 hashes, schema, row counts and coverage. Exact Decimal(18,4) prices and
+UTC microsecond timestamps are stored in explicitly typed Parquet. Invalid
+precision is rejected instead of rounded. A staged directory is verified before
+publication by a same-filesystem rename; an existing version is never overwritten.
+This is a local single-writer research store, not a crash-durable transactional
+database or a tamper-proof externally authenticated archive.
+
+DuckDB queries verified partitions by as-of timestamp, selecting the latest
+revision known at that time **before** filtering incomplete/suspect rows. This
+prevents resurrecting older invalidated data. Integration tests compare the SQL
+result against an independent Python selector. The small fixture is fully
+validated on each read; scaling, concurrency and permitted real data are
+separate future work.
 
 ## Package boundaries
 
-- `trading/domain/`: pure versioned models for instruments, eligibility, sessions, candles, market events and dataset provenance; no broker or data I/O. Future ports remain pending.
-- `trading/data/`: validated synthetic/reference datasets, calendar, provenance, Parquet/DuckDB adapters.
-- `trading/research/`: offline replay orchestration, virtual clock and simulator (later M1).
-- `fixtures/synthetic/`: small, generated, reproducible inputs only.
-- `config/replay/`: synthetic replay configuration only.
-- `tests/`: unit and integration tests.
+- `trading/domain/`: immutable versioned models and validation.
+- `trading/data/`: seed-based fixtures, cross-record validation, manifest
+  verification, partitioned Parquet and DuckDB queries.
+- `trading/research/`: offline replay, virtual clock and simulator (pending).
+- `tests/`: unit, property-based and integration checks.
+- `config/replay/`, `fixtures/synthetic/`: future versioned synthetic research inputs.
 
-Later engine, guardian, API and Vercel frontend directories will be added when their milestones are authorized. No stub adapter may send broker orders.
-
-Initial domain contracts enforce exact prices, UTC timestamps, synthetic scope, cash-only instruments, publication-time visibility and provenance declarations. Cross-record calendar/identity validation, dataset rights evidence/checksum verification, revision selection, Parquet/DuckDB integration, dependency lock and full lint/test suites remain Sprint 1 work. Use validated constructors; do not use model_construct or model_copy(update=...) as a validation boundary.
+Use validated constructors at data boundaries; Pydantic model_construct and
+model_copy(update=...) are not validation boundaries. No strategy, risk
+engine, live adapter, execution, API or web application has been implemented.
