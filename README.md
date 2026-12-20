@@ -138,3 +138,33 @@ Counts include any closed windows with INPUT_GAP. Such windows expose missing
 minute timestamps and no bar. READY bars retain the selected source candles.
 Group by segment_open before computing indicators. No partial tail is emitted.
 This reference implementation checks the full local dataset on each request.
+
+### Decimal indicator series
+
+Use the complete series from the multi-timeframe example above. The example
+period is a software test parameter. Run separately for each desired period.
+
+```python
+from trading.research.indicators import indicators
+
+series = indicators(windows[5], period=3)
+if series:
+    for name in ("sma", "ema", "rsi", "atr", "vwap_proxy", "volume_ratio"):
+        reading = getattr(series[-1], name)
+        print(name, reading.value if reading.value is not None else reading.reason)
+```
+
+Each result retains its source window. Use one verified interval from a single
+replay decision including every gap. Recompute when the decision time changes.
+Check the active segment before consuming a historical result. Each continuous
+segment starts fresh. Decimal precision is 34 with half-even rounding.
+
+SMA and EMA seed from n closes. ATR seeds from n true ranges, starting with
+high minus low. RSI seeds from n changes, with flat RSI defined as 50.
+ATR and RSI use Wilder smoothing. Volume ratio compares the current volume
+with the preceding n bars. Segment VWAP is a proxy using volume-weighted
+one-minute typical prices (high + low + close)/3. It is independent of n.
+
+Unavailable readings carry WARMUP, INPUT_GAP, ZERO_VOLUME or ZERO_BASELINE.
+After a gap SMA and volume ratio recover as their windows refill. EMA, RSI,
+ATR and VWAP require repair by replay or a new segment.
