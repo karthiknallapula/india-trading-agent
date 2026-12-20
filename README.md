@@ -1,4 +1,4 @@
-# NSE Trading Agent
+# India Trading Agent
 
 Private personal-trading research project. Current milestone: M1, Sprint 1.
 
