@@ -238,3 +238,56 @@ available for strategy evaluation. No strategy signal or order is generated.
 Reports include all known instruments and reserved IDs. Coverage counts
 instruments, including those with only one eligible direction. Repeated
 verified snapshot reads are intended for small offline fixtures.
+
+### Synthetic strategy evaluation
+
+Run this example from a clean checkout with the extended fixture and locked
+environment. The source commit is supplied by the caller. Record the actual
+plugin revision when running experiments. The example assumes a flat position.
+
+```python
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from trading.research.scanner import ScanConfig, scan
+from trading.research.snapshot import FeatureSpec
+from trading.research.strategy import StrategyRegistry, StrategyState, StrategyVersion, rsi_fixture
+
+at = datetime.fromisoformat("2026-01-07T09:25:02+05:30")
+specs = (FeatureSpec(minutes=1, name="rsi", period=2),)
+report = scan(
+    Path("data/synthetic-nse-v1/extended-v1-seed-42"),
+    "extended-7",
+    at,
+    ScanConfig(capacity=2, specs=specs),
+)
+registry = StrategyRegistry()
+registry.register(
+    StrategyVersion(
+        name="rsi-fixture",
+        version="v1",
+        source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        features=specs,
+        ttl_seconds=10,
+    ),
+    rsi_fixture,
+)
+state = StrategyState(instrument_id="syn:ALPHA", position=None, state_version="1")
+for result in registry.evaluate(report, state, at):
+    print(result.model_dump_json())
+```
+
+The fixture exercises branches using RSI above or below 50 on every requested
+interval. Ties and disagreement abstain. Entries require scanner eligibility.
+For a held stock, supply a fresh held_snapshot built with the report's feature
+specs and config version. An opposing direction can only suggest an exit.
+Pending instruments abstain. Protective exits and risk controls are outside
+this research framework. Candidate expiry is capped by snapshot expiry and
+the exact replay decision must still match. Computed candidate_id and strategy
+digest properties can be regenerated after JSON round trips.
+
+Register trusted deterministic Python functions only. Plugins run in-process
+without sandboxing. Each version produces a separate research result. Conflicts
+are preserved for comparison. No orders, fills, sizing or price levels are
+generated. The fixture has no validated performance or financial assumptions.
