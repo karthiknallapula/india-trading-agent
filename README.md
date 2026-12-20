@@ -201,3 +201,40 @@ minutes from processed bars. Rebuild for every decision. The next minute or
 segment close bounds expiry, but only the exact decision timestamp can pass
 ready_at. READY describes data availability only. Eligibility and risk checks
 remain separate. The snapshot digest detects changes and provides no authentication.
+
+### Offline watchlist scan
+
+Use the extended fixture. January 6 has a complete prior session. The first
+fixture day has no previous calendar record and produces no ranked instruments.
+
+```python
+from datetime import datetime
+from pathlib import Path
+from trading.research.scanner import ScanConfig, scan
+from trading.research.snapshot import FeatureSpec
+
+report = scan(
+    Path("data/synthetic-nse-v1/extended-v1-seed-42"),
+    "extended-6",
+    datetime.fromisoformat("2026-01-06T09:30:02+05:30"),
+    ScanConfig(capacity=2, specs=(FeatureSpec(minutes=5, name="sma", period=3),)),
+)
+print(report.watchlist, report.coverage)
+for row in report.rows:
+    print(row.instrument_id, row.candidates, row.reasons)
+```
+
+The screen uses complete prior-session minutes known by session open.
+Ranking uses descending sum of minute close times volume, a turnover proxy,
+then ascending instrument ID. The range proxy is prior high minus low divided
+by final close. Minimum volume defaults to one share, minimum turnover and
+range fraction to zero. These are fixture defaults. Eligibility is checked
+by direction at open and decision time for synthetic EQ stocks.
+
+Pass held and pending IDs as tuples. They reserve unique slots first and
+cannot become new entry candidates. Capacity overflow raises an error.
+Position management is outside this scanner. Each candidate is a direction
+available for strategy evaluation. No strategy signal or order is generated.
+Reports include all known instruments and reserved IDs. Coverage counts
+instruments, including those with only one eligible direction. Repeated
+verified snapshot reads are intended for small offline fixtures.
