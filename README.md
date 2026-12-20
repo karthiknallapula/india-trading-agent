@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. Current milestone: M1, Sprint 1.
+Private personal-trading research project. M1 offline research, Sprint 2 acceptance review.
 
 ## Safety boundary
 
@@ -16,12 +16,20 @@ The project master document is the authoritative decision and review record.
 
 Python 3.12 and uv. The checked-in `uv.lock` is the resolved dependency graph
 (including hashes and platform markers); use `--locked` so it is not modified
-implicitly. The locked environment was installed and tested on Linux; run the
-same checks on Windows before claiming platform compatibility.
+implicitly. Use CPython 3.12.16 for the reviewed baseline. The Linux run used
+uv 0.13.15. The Windows installation was reported as uv 0.14.0. Both systems
+passed locked sync and the research tests with the same lockfile, with a
+Windows skip for unavailable symlink privileges. Linux covers that test.
+Record both tool versions with each acceptance run. For another uv version,
+repeat the checks below and confirm the lockfile stays unchanged before
+claiming compatibility. These observations cover the tested environments only.
 
 ```sh
+uv --version
 uv sync --locked
-uv run --locked pytest -q
+uv run --locked python --version
+uv lock --check
+uv run --locked pytest -q -rs --hypothesis-show-statistics
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 ```
@@ -385,3 +393,22 @@ includes the RSI comparison policy. Keep old and new replay runs separate.
   Run uv run --locked pytest -q -rs --hypothesis-show-statistics for generated
   example counts. Prefix checks sample two instants per cut in the extended
   fixture. They do not establish invariance for arbitrary data providers.
+
+
+### RC-4 acceptance baseline
+
+The Sprint 2 executable baseline is commit `8f3f5f8`. The single project master
+records the technical review and outstanding decisions. This table locates
+the implementation and the main regression tests.
+
+| Responsibility | Module under trading/ | Entry points | Tests under tests/ |
+|---|---|---|---|
+| Fixture and store | data/synthetic.py, validation.py, storage.py | generate_synthetic, validate_dataset, publish_dataset, query_as_of | test_extended.py, test_data.py |
+| Windows and readings | research/aggregation.py, indicators.py | aggregate_as_of, indicators | test_aggregation.py, test_indicators.py |
+| Evidence and screen | research/snapshot.py, scanner.py | build_snapshot, scan | test_snapshot.py, test_scanner.py |
+| Decisions and identity | research/strategy.py, identity.py | StrategyRegistry.evaluate, logical_key, EntryAttempts.claim | test_strategy.py, test_identity.py |
+| Activation and replay | research/timing.py | ReplayClock.decisions, ReplayClock.authorize | test_strategy.py, test_pipeline.py |
+
+The reference rule exercises long, short and exit paths on fictional data.
+Sprint 3 still needs to connect the activation and duplicate checks to durable
+order state, simulated fills, costs and accounting.
