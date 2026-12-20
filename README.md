@@ -114,3 +114,27 @@ after close unless specified. Offsets below count minutes from 09:15 starting at
 
 Expect 1,100 slots, 1,099 observed slots, 1,101 stored rows including revisions
 and 1,098 usable candles after all releases. These fixtures test software behavior only.
+
+### Multi-timeframe replay
+
+After generating the extended fixture, run this Python example with the locked environment.
+
+```python
+from datetime import datetime
+from pathlib import Path
+from trading.research.aggregation import aggregate_as_of
+
+windows = aggregate_as_of(
+    Path("data/synthetic-nse-v1/extended-v1-seed-42"),
+    "syn:ALPHA",
+    "extended-5",
+    datetime.fromisoformat("2026-01-05T15:30:02+05:30"),
+)
+print({minutes: len(series) for minutes, series in windows.items()})
+# {1: 375, 5: 75, 15: 25, 30: 12}
+```
+
+Counts include any closed windows with INPUT_GAP. Such windows expose missing
+minute timestamps and no bar. READY bars retain the selected source candles.
+Group by segment_open before computing indicators. No partial tail is emitted.
+This reference implementation checks the full local dataset on each request.

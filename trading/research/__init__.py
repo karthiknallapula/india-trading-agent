@@ -1,1 +1,1 @@
-"""Offline research boundary; implementation pending."""
+"""Offline research on verified synthetic data."""
