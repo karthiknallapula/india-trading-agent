@@ -13,6 +13,7 @@ from trading.data.validation import select_as_of
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 from trading.domain.reference import Direction, InstrumentStatus, SegmentKind, SessionKind
 
+from .identity import candle_key, logical_key
 from .snapshot import FeatureSnapshot, FeatureSpec, build_snapshot
 
 
@@ -64,6 +65,7 @@ class ScanRow(Model):
 class ScanReport(Model):
     config: ScanConfig
     manifest_hash: Sha256
+    screen_key: Sha256
     session_id: Identifier
     prior_session_id: Identifier | None
     as_of: UtcTimestamp
@@ -261,7 +263,39 @@ def scan(
                 snapshot=snapshot,
             )
         )
+
+    # Hash only the references visible at this instant and prior minutes used at open.
+    def reference(record):
+        return (
+            record.model_dump(exclude={"provenance"})
+            if record and record.available_at <= t
+            else None
+        )
+
+    screen_key = logical_key(
+        "screen",
+        config.model_dump(exclude={"specs"}),
+        sorted(config.specs, key=lambda s: s.key),
+        reference(current),
+        reference(prior),
+        held,
+        pending,
+        watch,
+        [
+            (
+                k,
+                reference(instruments.get(k)),
+                reference(eligibility.get(k)),
+                tuple(candle_key(c) for c in history[k]) if directions[k] else (),
+                directions[k],
+                metrics.get(k),
+                ranks.get(k),
+            )
+            for k in universe
+        ],
+    )
     return ScanReport(
+        screen_key=screen_key,
         config=config,
         manifest_hash=digest,
         session_id=session_id,

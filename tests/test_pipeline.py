@@ -152,3 +152,36 @@ def test_corruption_aborts_before_evaluation(tmp_path):
     part.write_bytes(part.read_bytes() + b"corrupt")
     with pytest.raises(ValueError, match="hash"):
         replay(root, 602)
+
+
+def test_logical_keys_across_prefix_and_physical_rewrite(path, tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    data = generate_synthetic(extended=True)
+    cut = OPEN + timedelta(seconds=602)
+    prefix = publish_dataset(
+        tmp_path / "prefix",
+        replace(data, candles=tuple(c for c in data.candles if c.available_at <= cut)),
+    )
+    write = pq.write_table
+
+    def rewrite(*args, **kwargs):
+        return write(*args, **kwargs, row_group_size=41)
+
+    monkeypatch.setattr(pq, "write_table", rewrite)
+    rewritten = publish_dataset(tmp_path / "rewrite", data)
+    original, signals = replay(path, 602, joined=True)
+    a = signals[A]
+    assert a.snapshot_key == "8605a8532526e0720afab251b8be970bd0c5d62a79917e60f9f28ac2053113ed"
+    assert a.decision_key == "9985caeaa96e089bd3e532bac423339c2dc5cb788e8c85d02f2c67f4d2a26635"
+    assert a.signal_key == "53c4d5c33c5562de2fc77e17f78e142b40b4cc7980d82b51a0a101288dc9d909"
+    for variant in (prefix, rewritten):
+        report, results = replay(variant, 602, joined=True)
+        assert report.manifest_hash != original.manifest_hash
+        assert report.screen_key == original.screen_key
+        assert results[A].candidate_id != a.candidate_id
+        assert results[A].snapshot_id != a.snapshot_id
+        for key in (A, B):
+            assert signals[key].decision_key == results[key].decision_key
+        assert results[A].signal_key == a.signal_key
+        assert results[A].snapshot_key == a.snapshot_key

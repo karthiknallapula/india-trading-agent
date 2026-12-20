@@ -11,6 +11,7 @@ from trading.data.synthetic import canonical_json
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 from trading.domain.reference import Direction
 
+from .identity import logical_key
 from .scanner import ScanReport
 from .snapshot import Feature, FeatureSnapshot, FeatureSpec
 
@@ -49,6 +50,7 @@ class StrategyState(Model):
 
 
 class NoSignal(Model):
+    decision_key: Sha256
     instrument_id: Identifier
     strategy_hash: Sha256
     as_of: UtcTimestamp
@@ -59,6 +61,13 @@ Action = Literal["ENTER_LONG", "ENTER_SHORT", "EXIT_LONG", "EXIT_SHORT"]
 
 
 class Candidate(Model):
+    decision_key: Sha256
+    signal_key: Sha256
+    scope_id: Identifier
+    session_id: Identifier
+    algorithm_version: Identifier
+    screen_key: Sha256
+    snapshot_key: Sha256
     instrument_id: Identifier
     snapshot_id: Sha256
     strategy_version: StrategyVersion
@@ -96,6 +105,29 @@ class Candidate(Model):
                 raise ValueError("Exit requires matching position")
         elif self.state.position is not None or side not in cfg.directions:
             raise ValueError("Invalid entry")
+        ends = sorted({(f.spec.minutes, f.window_end) for f in self.evidence})
+        if self.signal_key != logical_key(
+            "signal",
+            self.scope_id,
+            self.session_id,
+            self.instrument_id,
+            cfg,
+            self.algorithm_version,
+            self.action,
+            ends,
+        ):
+            raise ValueError("Signal key mismatch")
+        if self.decision_key != logical_key(
+            "decision",
+            self.screen_key,
+            self.session_id,
+            self.created_at,
+            self.state,
+            cfg,
+            self.snapshot_key,
+            self.action,
+        ):
+            raise ValueError("Decision key mismatch")
         return self
 
     @property
@@ -115,6 +147,10 @@ class Candidate(Model):
             and snapshot.instrument_id == self.instrument_id
             and all(feature in snapshot.features for feature in self.evidence)
             and snapshot.snapshot_id == self.snapshot_id
+            and snapshot.snapshot_key == self.snapshot_key
+            and snapshot.context.scope_id == self.scope_id
+            and snapshot.context.session_id == self.session_id
+            and snapshot.algorithm_version == self.algorithm_version
             and snapshot.ready_at(at)
             and state == self.state
             and strategy == self.strategy_version
@@ -171,8 +207,28 @@ class StrategyRegistry:
 def _evaluate(report, state, at, held_snapshot, cfg, rule):
     key = state.instrument_id
 
+    snapshot = None
+
+    def decision(action):
+        return logical_key(
+            "decision",
+            report.screen_key,
+            report.session_id,
+            at,
+            state,
+            cfg,
+            snapshot.snapshot_key if snapshot else None,
+            action,
+        )
+
     def skip(reason):
-        return NoSignal(instrument_id=key, strategy_hash=cfg.digest, as_of=at, reason=reason)
+        return NoSignal(
+            decision_key=decision(reason),
+            instrument_id=key,
+            strategy_hash=cfg.digest,
+            as_of=at,
+            reason=reason,
+        )
 
     if report.as_of != at:
         return skip("STALE_SCAN")
@@ -216,7 +272,25 @@ def _evaluate(report, state, at, held_snapshot, cfg, rule):
         if direction not in cfg.directions or direction not in row.candidates or row.rank is None:
             return skip("DIRECTION_BLOCKED")
         action = f"ENTER_{direction.value}"
+    ends = sorted({(f.spec.minutes, f.window_end) for f in evidence})
+    opportunity = logical_key(
+        "signal",
+        snapshot.context.scope_id,
+        report.session_id,
+        key,
+        cfg,
+        snapshot.algorithm_version,
+        action,
+        ends,
+    )
     return Candidate(
+        decision_key=decision(action),
+        signal_key=opportunity,
+        scope_id=snapshot.context.scope_id,
+        session_id=report.session_id,
+        algorithm_version=snapshot.algorithm_version,
+        screen_key=report.screen_key,
+        snapshot_key=snapshot.snapshot_key,
         instrument_id=key,
         snapshot_id=snapshot.snapshot_id,
         strategy_version=cfg,
@@ -228,3 +302,22 @@ def _evaluate(report, state, at, held_snapshot, cfg, rule):
         evidence=evidence,
         explanation="OPPOSITE_DIRECTION" if held else "RULE_DIRECTION",
     )
+
+
+class EntryAttempts:
+    """One in-memory, single-writer set per simulation. Claim at entry attempt only."""
+
+    def __init__(self):
+        self._claimed: set[tuple[str, str]] = set()
+
+    def claim(self, scope: str, candidate: Candidate) -> bool:
+        if not isinstance(scope, str) or not scope.strip() or scope != scope.strip():
+            raise ValueError("A simulation scope is required")
+        candidate = Candidate.model_validate(candidate)
+        if not candidate.action.startswith("ENTER_"):
+            raise ValueError("Entry attempts cannot suppress exits")
+        key = (scope, candidate.signal_key)
+        if key in self._claimed:
+            return False
+        self._claimed.add(key)
+        return True

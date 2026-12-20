@@ -14,6 +14,7 @@ from trading.domain import ReplayContext, SegmentKind
 from trading.domain.common import Count, Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 
 from .aggregation import INTERVALS, MINUTE, aggregate_as_of
+from .identity import candle_key, logical_key
 from .indicators import indicators
 
 
@@ -60,9 +61,11 @@ class InputRef(Model):
     available_at: UtcTimestamp
     revision: Count
     digest: Sha256
+    content_key: Sha256
 
 
 class Payload(Model):
+    identity_version: Literal["replay-v1"] = "replay-v1"
     context: ReplayContext
     instrument_id: Identifier
     segment_open: UtcTimestamp
@@ -119,9 +122,24 @@ class Payload(Model):
             raise ValueError("Incorrect watermark")
         return self
 
+    @property
+    def snapshot_key(self) -> str:
+        return logical_key(
+            "snapshot",
+            self.context.scope_id,
+            self.context.session_id,
+            self.model_dump(exclude={"snapshot_id", "context", "manifest_hash", "inputs"}),
+            tuple((r.start_at, r.available_at, r.revision, r.content_key) for r in self.inputs),
+        )
+
     def digest(self) -> str:
         return sha256(
-            canonical_json(self.model_dump(mode="json", exclude={"snapshot_id"}))
+            canonical_json(
+                self.model_dump(
+                    mode="json",
+                    exclude={"snapshot_id"},
+                )
+            )
         ).hexdigest()
 
 
@@ -190,6 +208,7 @@ def build_snapshot(
             start_at=start,
             revision=c.revision,
             available_at=c.available_at,
+            content_key=candle_key(c),
             digest=sha256(canonical_json(c.model_dump(mode="json"))).hexdigest(),
         )
         for start, c in sorted(candles.items())

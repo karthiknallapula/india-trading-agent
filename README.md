@@ -304,3 +304,29 @@ and snapshot identities can change when source files change. The altered candle
 must change the fixture decision at release. Separate cases exercise late and
 missing inputs, invalidation, calendar gaps, held and pending positions, short
 eligibility and corrupt storage. These checks cover synthetic decisions only.
+
+### RC-1 replay identities
+
+Rebuild prior snapshot and candidate JSON with this version. The audit fields
+`snapshot_id` and `candidate_id` still identify full artifacts, including
+provenance. Their values change with the expanded record format. Stored
+Parquet fixtures remain compatible.
+
+- `snapshot.snapshot_key` covers logical minute content, versions, segment,
+  decision time, readings and quality. `report.screen_key` covers the screen
+  configuration, visible references, prior-session inputs, ranking and watchlist.
+- `decision_key` includes decision time, state, configuration, screen,
+  available snapshot key and outcome. NoSignal also carries a decision key.
+- `signal_key` identifies one strategy, synthetic scope, instrument, action,
+  session and set of required window ends. Reevaluation and same-window
+  revisions do not rearm an entry for the same action.
+- The replay-v1 encoder uses fixed-point Decimal strings with insignificant
+  fractional zeros removed, a single zero form, and UTC microsecond instants.
+  Logical keys exclude storage manifests, filenames, run IDs and trace IDs.
+
+Create one EntryAttempts instance per single-writer replay. Call
+`attempts.claim(scope, candidate)` after independent validity and risk checks
+at the entry-attempt boundary. A false result suppresses a duplicate even
+after the first attempt expired. Keep the same scope for the entire experiment.
+Exits bypass the entry guard. Claims are in memory only. Persistent atomic
+reservation and recovery belong to the future ledger. No execution is wired.
