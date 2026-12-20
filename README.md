@@ -90,3 +90,27 @@ separate future work.
 Use validated constructors at data boundaries; Pydantic model_construct and
 model_copy(update=...) are not validation boundaries. No strategy, risk
 engine, live adapter, execution, API or web application has been implemented.
+
+### Extended indicator fixtures
+
+Run from the repository root. Use a fresh root if this immutable version already exists.
+
+```powershell
+uv run --locked python -m trading.data generate --extended --seed 42 --root data
+uv run --locked python -m trading.data inspect data/synthetic-nse-v1/extended-v1-seed-42
+```
+
+Omit `--extended` for the original short seed-42 regression fixture.
+Both versions coexist. Extended-v1 uses fictional January 2026 sessions starting
+at 09:15 IST, two fictional instruments and one-minute bars released two seconds
+after close unless specified. Offsets below count minutes from 09:15 starting at zero.
+
+- Jan 5 has 375 clean minutes per instrument.
+- Jan 6 has 47 minutes, a 13-minute break and 38 minutes. BETA is flat with
+  zero volume throughout the first segment. Discard partial aggregation tails.
+- Jan 7 has 90 scheduled minutes. ALPHA offset 14 arrives 90 seconds after
+  close and offset 34 is absent. BETA offset 19 receives a corrected close
+  and volume, and offset 49 becomes suspect, each three minutes after close.
+
+Expect 1,100 slots, 1,099 observed slots, 1,101 stored rows including revisions
+and 1,098 usable candles after all releases. These fixtures test software behavior only.

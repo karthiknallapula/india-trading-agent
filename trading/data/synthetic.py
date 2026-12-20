@@ -26,6 +26,7 @@ from trading.domain import (
 )
 
 GENERATOR_VERSION = "v1"
+EXTENDED = "extended-v1"
 TICK = Decimal("0.05")
 INTERVAL_SEC = 60
 SOURCE_ID = "synthetic-fixture"
@@ -48,9 +49,22 @@ def canonical_json(value: object) -> bytes:
     return (encoded + "\n").encode()
 
 
-def source_specification(seed: int) -> bytes:
+def source_specification(seed: int, version: str = GENERATOR_VERSION) -> bytes:
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("Seed must be an integer in [0, 2**32)")
+    if version == EXTENDED:
+        return canonical_json(
+            dict(
+                generator="nse-fictional-intraday",
+                version=version,
+                seed=seed,
+                interval_sec=60,
+                calendar="fictional-375-split-47-38-90",
+                case="clean-split-flat-zero-volume-delayed-gap-corrected-invalidated",
+            )
+        )
+    if version != GENERATOR_VERSION:
+        raise ValueError("Unexpected generator identity/version")
     return canonical_json(
         {
             "generator": "nse-fictional-intraday",
@@ -63,15 +77,16 @@ def source_specification(seed: int) -> bytes:
     )
 
 
-def generate_synthetic(seed: int = 42) -> SyntheticDataset:
-    spec = source_specification(seed)
+def generate_synthetic(seed: int = 42, *, extended: bool = False) -> SyntheticDataset:
+    version = EXTENDED if extended else GENERATOR_VERSION
+    spec = source_specification(seed, version)
     source = SourceRecord(
         source_id=SOURCE_ID,
         kind=SourceKind.SYNTHETIC,
         retrieved_at=REFERENCE_AT,
         source_sha256=hashlib.sha256(spec).hexdigest(),
         generator_id="nse-fictional-intraday",
-        generator_version=GENERATOR_VERSION,
+        generator_version=version,
         seed=seed,
         rights_status=RightsStatus.PERMITTED,
         terms_reference="Locally generated synthetic data; timestamp is fixed fixture metadata.",
@@ -109,6 +124,8 @@ def generate_synthetic(seed: int = 42) -> SyntheticDataset:
         )
         for i, instrument in enumerate(instruments)
     )
+    if extended:
+        return _extended(spec, source, instruments, eligibility, provenance, seed)
     sessions = []
     for day, hour, minute, duration, kind in (
         (5, 3, 45, 8, SessionKind.REGULAR),
@@ -219,13 +236,94 @@ def _record(
     trace: str,
     revision: int,
     changes: dict | None = None,
+    *,
+    version: str = GENERATOR_VERSION,
 ) -> Candle:
     details = fields | (changes or {})
     context = ReplayContext(
         scope_id="synthetic:m1",
-        run_id=f"seed-{seed}",
+        run_id=run_name(seed, version),
         session_id=session_id,
         trace_id=f"{trace}-r{revision}",
         recorded_at=details["available_at"],
     )
     return Candle(context=context, revision=revision, **details)
+
+
+def run_name(seed: int, version: str) -> str:
+    return f"extended-v1-seed-{seed}" if version == EXTENDED else f"seed-{seed}"
+
+
+def _extended(spec, source, instruments, eligibility, provenance, seed) -> SyntheticDataset:
+    """Independent clean, split-session and revision scenarios. Offsets are zero-based."""
+    sessions = []
+    candles = []
+    rng = random.Random(seed)
+    for day, windows in ((5, ((0, 375),)), (6, ((0, 47), (60, 38))), (7, ((0, 90),))):
+        origin = datetime(2026, 1, day, 3, 45, tzinfo=UTC)
+        segments = tuple(
+            SessionSegment(
+                kind=SegmentKind.CONTINUOUS,
+                open_at=origin + timedelta(minutes=start),
+                close_at=origin + timedelta(minutes=start + length),
+            )
+            for start, length in windows
+        )
+        sid = f"extended-{day}"
+        sessions.append(
+            MarketSession(
+                session_id=sid,
+                trade_date=origin.date(),
+                kind=SessionKind.SPECIAL if day == 6 else SessionKind.REGULAR,
+                available_at=REFERENCE_AT,
+                provenance=provenance,
+                segments=segments,
+                open_at=segments[0].open_at,
+                close_at=segments[-1].close_at,
+            )
+        )
+        for idx, instrument in enumerate(instruments):
+            for offset, length in windows:
+                ticks = 2000 + 1000 * idx + day * 10 + offset
+                for i in range(length):
+                    start = origin + timedelta(minutes=offset + i)
+                    end = start + timedelta(minutes=1)
+                    opening = ticks
+                    flat = day == 6 and idx == 1 and offset == 0
+                    ticks += 0 if flat else rng.randint(-6, 6)
+                    volume = 0 if flat else rng.randint(100, 1000)
+                    if day == 7 and idx == 0 and i == 34:
+                        continue
+                    late = day == 7 and idx == 0 and i == 14
+                    fields = dict(
+                        instrument_id=instrument.instrument_id,
+                        interval_sec=INTERVAL_SEC,
+                        start_at=start,
+                        end_at=end,
+                        available_at=end + timedelta(seconds=90 if late else 2),
+                        open=TICK * opening,
+                        close=TICK * ticks,
+                        high=TICK * (max(opening, ticks) + int(not flat)),
+                        low=TICK * (min(opening, ticks) - int(not flat)),
+                        volume=volume,
+                        provenance=provenance,
+                        is_complete=True,
+                        quality_flags=(QualityFlag.LATE,) if late else (),
+                    )
+                    trace = f"{instrument.symbol}-{sid}-{offset + i}"
+                    candles.append(_record(fields, seed, sid, trace, 0, version=EXTENDED))
+                    if day == 7 and idx == 1 and i in (19, 49):
+                        changes = dict(
+                            available_at=end + timedelta(minutes=3),
+                            quality_flags=(QualityFlag.CORRECTED,),
+                        )
+                        if i == 19:
+                            changes.update(volume=volume + 17, close=fields["high"])
+                        else:
+                            changes.update(
+                                quality_flags=(QualityFlag.CORRECTED, QualityFlag.SUSPECT)
+                            )
+                        candles.append(
+                            _record(fields, seed, sid, trace, 1, changes, version=EXTENDED)
+                        )
+    return SyntheticDataset(spec, source, instruments, eligibility, tuple(sessions), tuple(candles))

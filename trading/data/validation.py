@@ -18,7 +18,15 @@ from trading.domain import (
     SourceRecord,
 )
 
-from .synthetic import INTERVAL_SEC, SOURCE_ARTIFACT_ID, SyntheticDataset, source_specification
+from .synthetic import (
+    EXTENDED,
+    GENERATOR_VERSION,
+    INTERVAL_SEC,
+    SOURCE_ARTIFACT_ID,
+    SyntheticDataset,
+    run_name,
+    source_specification,
+)
 
 Key = tuple[str, str, int, datetime]
 BAD_FLAGS = frozenset(
@@ -70,11 +78,16 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
     source = SourceRecord.model_validate(dataset.source.model_dump())
     if source.kind != SourceKind.SYNTHETIC or source.rights_status != RightsStatus.PERMITTED:
         raise ValueError("Only permitted locally generated sources are supported in M1")
-    if source.seed is None or dataset.source_spec != source_specification(source.seed):
+    if source.seed is None or dataset.source_spec != source_specification(
+        source.seed, source.generator_version
+    ):
         raise ValueError("Generator specification does not match declared seed/version")
     if hashlib.sha256(dataset.source_spec).hexdigest() != source.source_sha256:
         raise ValueError("Source spec hash mismatch")
-    if source.generator_id != "nse-fictional-intraday" or source.generator_version != "v1":
+    if source.generator_id != "nse-fictional-intraday" or source.generator_version not in (
+        GENERATOR_VERSION,
+        EXTENDED,
+    ):
         raise ValueError("Unexpected generator identity/version")
     provenance = Provenance(
         source_id=source.source_id,
@@ -131,9 +144,8 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
             raise ValueError("Eligibility reference not effective/known at candle availability")
         if session.available_at > candle.available_at:
             raise ValueError("Session not known at candle availability")
-        if (
-            candle.context.scope_id != "synthetic:m1"
-            or candle.context.run_id != f"seed-{source.seed}"
+        if candle.context.scope_id != "synthetic:m1" or candle.context.run_id != run_name(
+            source.seed, source.generator_version
         ):
             raise ValueError("Incorrect synthetic run or scope")
         if candle.context.trace_id in traces:

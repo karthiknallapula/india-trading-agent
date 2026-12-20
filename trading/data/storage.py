@@ -27,7 +27,7 @@ from trading.domain import (
 )
 from trading.domain.common import Model
 
-from .synthetic import INTERVAL_SEC, SyntheticDataset, canonical_json
+from .synthetic import INTERVAL_SEC, SyntheticDataset, canonical_json, run_name
 from .validation import candle_key, usable, validate_dataset
 
 DATASET_ID = "synthetic-nse-v1"
@@ -170,7 +170,7 @@ def _sort_candles(candles: tuple[Candle, ...]) -> tuple[Candle, ...]:
 def publish_dataset(root: Path, dataset: SyntheticDataset) -> Path:
     """Single-host offline publish: validate staged version, atomically rename, never overwrite."""
     coverage = validate_dataset(dataset)
-    version = f"seed-{dataset.source.seed}"
+    version = run_name(dataset.source.seed, dataset.source.generator_version)
     parent = root / DATASET_ID
     parent.mkdir(parents=True, exist_ok=True)
     target = parent / version
@@ -262,7 +262,8 @@ def load_dataset(path: Path) -> tuple[SyntheticDataset, DatasetManifest]:
         or manifest.interval_sec != INTERVAL_SEC
         or len(manifest.sources) != 1
         or not manifest.rights_permit_use
-        or manifest.artifact_version != f"seed-{manifest.sources[0].seed}"
+        or manifest.artifact_version
+        != run_name(manifest.sources[0].seed, manifest.sources[0].generator_version)
     ):
         raise ValueError("Unexpected dataset identity or source rights")
     spec = None
