@@ -168,3 +168,36 @@ one-minute typical prices (high + low + close)/3. It is independent of n.
 Unavailable readings carry WARMUP, INPUT_GAP, ZERO_VOLUME or ZERO_BASELINE.
 After a gap SMA and volume ratio recover as their windows refill. EMA, RSI,
 ATR and VWAP require repair by replay or a new segment.
+
+### Feature snapshots
+
+Use an active replay timestamp and the extended fixture. This example requests
+a required SMA and an optional RSI. Periods are test inputs.
+
+```python
+from datetime import datetime
+from pathlib import Path
+from trading.research.snapshot import FeatureSpec, build_snapshot
+
+decision = datetime.fromisoformat("2026-01-05T09:30:02+05:30")
+snapshot = build_snapshot(
+    Path("data/synthetic-nse-v1/extended-v1-seed-42"),
+    "syn:ALPHA",
+    "extended-5",
+    decision,
+    (
+        FeatureSpec(minutes=5, name="sma", period=3),
+        FeatureSpec(minutes=15, name="rsi", period=2, required=False),
+    ),
+)
+print(snapshot.quality, snapshot.ready_at(decision), snapshot.snapshot_id)
+```
+
+Call spec.feasible(segment_minutes) before replay to check minimum history.
+Omit the period for vwap_proxy. Snapshot features are sorted by interval,
+name and period. Input count is the number of usable closed bars processed in
+the active segment for that interval. The watermark covers the union of source
+minutes from processed bars. Rebuild for every decision. The next minute or
+segment close bounds expiry, but only the exact decision timestamp can pass
+ready_at. READY describes data availability only. Eligibility and risk checks
+remain separate. The snapshot digest detects changes and provides no authentication.
