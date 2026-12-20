@@ -330,3 +330,32 @@ at the entry-attempt boundary. A false result suppresses a duplicate even
 after the first attempt expired. Keep the same scope for the entire experiment.
 Exits bypass the entry guard. Claims are in memory only. Persistent atomic
 reservation and recovery belong to the future ledger. No execution is wired.
+
+### RC-2 scheduled synthetic replay
+
+Freeze a single ReplayClock (trading.research.timing) per run and retain its JSON
+with the run configuration. Supply latency_us explicitly. For each continuous
+segment use clock.decisions(open_at, close_at). The first tick is open plus one
+cadence plus lag, repeating until exclusive close. Defaults are 60 seconds and
+2,000,000 microseconds of schedule offset for synthetic data. Availability is
+still determined by each record's timestamp. Record every NoSignal and blocked
+Activation by decision_key and reason, including gaps and missed opportunities.
+
+At equal timestamps apply all known publications, corrections, eligibility and
+portfolio changes first, then scan and evaluate due decisions, then check
+activation. Candidate.current checks the original snapshot at the decision
+instant only. For an attempt, refresh the scan (including held and pending sets)
+and authoritative state at the actual check instant. Call clock.authorize with
+the original candidate and snapshot, at, state_as_of, state, current strategy,
+fresh report and a fresh held_snapshot for exits. Trusted callers supply these
+inputs and must process intervening invalidations. Discard changed candidates.
+Never reuse authorization after an intervening change.
+
+Activation starts at decision plus latency, inclusive. clock.deadline is the
+exclusive minimum of strategy TTL, next scheduled tick, next segment-relative
+minute boundary and segment close. A 03:48:02 UTC decision with 90 s TTL,
+one-second latency and default cadence can activate from 03:48:03 until
+strictly before 03:49:00. Its earliest possible full bar starts at 03:49:00.
+Expiry limits activation only. The bar bound uses actual check time, requires a
+whole minute before or ending at close, and implies neither a fill nor an order
+lifetime. No execution, entry claim or durable event loop runs in this module.

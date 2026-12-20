@@ -297,7 +297,7 @@ def _evaluate(report, state, at, held_snapshot, cfg, rule):
         state=state,
         action=action,
         created_at=at,
-        valid_until=min(snapshot.expires_at, at + timedelta(seconds=min(cfg.ttl_seconds, 60))),
+        valid_until=min(snapshot.expires_at, at + timedelta(seconds=cfg.ttl_seconds)),
         required_intervals=tuple(sorted({s.minutes for s in cfg.features})),
         evidence=evidence,
         explanation="OPPOSITE_DIRECTION" if held else "RULE_DIRECTION",

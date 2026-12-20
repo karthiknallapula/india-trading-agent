@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -15,6 +16,7 @@ from trading.research.strategy import (
     StrategyVersion,
     rsi_fixture,
 )
+from trading.research.timing import ReplayClock
 
 A, B = "syn:ALPHA", "syn:BETA"
 LONG, SHORT = Direction.LONG, Direction.SHORT
@@ -141,3 +143,110 @@ def test_registry_order_and_versions(early):
     r.register(version(name="bad"), lambda _: "LONG")
     with pytest.raises(ValueError, match="plugin"):
         r.evaluate(early, state(), early.as_of)
+
+
+def test_clock_and_publication(path, early):
+    clock = ReplayClock(latency_us=0)
+    assert list(clock.decisions(T, T + timedelta(seconds=242))) == [
+        T + timedelta(seconds=s) for s in (62, 122, 182)
+    ]
+    with pytest.raises(ValueError):
+        ReplayClock(latency_us=0, lag_us=60_000_000)
+    with pytest.raises(ValueError):
+        ReplayClock(latency_us=-1)
+    for s in (180, 181.999999):
+        data = report(path, s)
+        assert not data.rows[0].snapshot.ready_at(data.as_of)
+    assert early.rows[0].snapshot.ready_at(early.as_of)
+
+
+def test_activation_boundaries(path, early):
+    (c,) = registry(ttl_seconds=5).evaluate(early, state(), early.as_of)
+    snap = early.rows[0].snapshot
+    later = report(path, 183)
+    assert not c.current(later.as_of, snap, state(), c.strategy_version)
+
+    def check(clock, at, **kwargs):
+        return clock.authorize(
+            c,
+            snap,
+            at=at,
+            **(
+                dict(state_as_of=at, state=state(), strategy=c.strategy_version, report=later)
+                | kwargs
+            ),
+        )
+
+    clock = ReplayClock(latency_us=1_000_000)
+    t = later.as_of
+    assert check(clock, t - timedelta(microseconds=1)).reason == "TOO_EARLY"
+    assert check(clock, t).first_bar_start == T + timedelta(minutes=4)
+    assert check(ReplayClock(latency_us=0), early.as_of, report=early).allowed
+    assert check(ReplayClock(latency_us=0, lag_us=0), t).reason == "OFF_SCHEDULE"
+    assert check(clock, t, report=early).reason == "STALE_CONTEXT"
+    assert check(clock, t, state_as_of=early.as_of).reason == "STALE_CONTEXT"
+    assert check(clock, t, state=state(A, LONG)).reason == "STATE_CHANGED"
+    assert check(clock, t, strategy=version()).reason == "STRATEGY_CHANGED"
+    row = later.rows[0].model_copy(update={"directions": (LONG,)})
+    blocked = later.model_copy(update={"rows": (row, *later.rows[1:])})
+    assert check(clock, t, report=blocked).reason == "ENTRY_BLOCKED"
+    assert check(clock, t, report=report(path, 183, pending=(A,))).reason == "MONITOR_CHANGED"
+    assert check(ReplayClock(latency_us=5_000_000), c.valid_until).reason == "EXPIRED"
+    last = report(path, 186.999999)
+    assert check(ReplayClock(latency_us=4_999_999), last.as_of, report=last).allowed
+    fast = ReplayClock(cadence_seconds=2, lag_us=0, latency_us=0)
+    assert check(fast, early.as_of + timedelta(seconds=2)).reason == "EXPIRED"
+
+
+def test_correction_at_activation(tmp_path):
+    data = generate_synthetic(extended=True)
+    candle = next(c for c in data.candles if c.instrument_id == A and c.start_at == T)
+    t = T + timedelta(seconds=183)
+    context = candle.context.model_copy(update={"recorded_at": t, "trace_id": "timing-r1"})
+    revision = candle.model_copy(update={"context": context, "available_at": t, "revision": 1})
+    path = publish_dataset(tmp_path, replace(data, candles=(*data.candles, revision)))
+    first = report(path)
+    (c,) = registry().evaluate(first, state(), first.as_of)
+    for seconds, reason in [(182.999999, "AUTHORIZED"), (183, "EVIDENCE_CHANGED")]:
+        current = report(path, seconds)
+        result = ReplayClock(latency_us=0).authorize(
+            c,
+            first.rows[0].snapshot,
+            at=current.as_of,
+            state_as_of=current.as_of,
+            state=state(),
+            strategy=version(),
+            report=current,
+        )
+        assert result.reason == reason
+
+
+def test_held_activation_requires_fresh_snapshot(path):
+    before = report(path, held=(A,))
+    after = report(path, 183, held=(A,))
+
+    def evidence(data):
+        return build_snapshot(
+            path, A, data.session_id, data.as_of, (S,), config_version=data.config.version
+        )
+
+    original = evidence(before)
+    held = state(A, LONG)
+    (c,) = registry().evaluate(before, held, before.as_of, held_snapshot=original)
+    assert c.action == "EXIT_LONG"
+    for snapshot, reason in [
+        (None, "NO_SNAPSHOT"),
+        (original, "EVIDENCE_CHANGED"),
+        (evidence(after), "AUTHORIZED"),
+    ]:
+        result = ReplayClock(latency_us=1_000_000).authorize(
+            c,
+            original,
+            at=after.as_of,
+            state_as_of=after.as_of,
+            state=held,
+            strategy=version(),
+            report=after,
+            held_snapshot=snapshot,
+        )
+        assert result.reason == reason and result.decision_key == c.decision_key
