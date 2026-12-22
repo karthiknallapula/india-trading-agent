@@ -450,3 +450,42 @@ submission in this step. A validated message is not evidence that a venue
 registered a fence. Step 3.2 must enforce this in durable transactions.
 Profile digests stand for frozen external configuration. Later steps must
 validate the actual profile contents before any financial simulation.
+
+## Sprint 3.2 — Journal and restart
+
+Generate a synthetic example in a fresh directory from the repository root.
+
+```powershell
+uv run --locked pytest tests/test_journal.py -q
+uv run --locked python -m trading.simulation.demo --root runs/restart-01
+```
+
+Choose a new directory for each run. Open the two SQLite files separately
+in DBeaver after the example finishes. Each database uses its own transactions
+and a single writer. Keep the pair together. Reopening checks the experiment,
+manifest, clock, schema, role and pair ID. Neither file is recreated on restart.
+
+| Database | Inspect | Expected end state |
+|---|---|---|
+| engine.sqlite | positions, receipts, children, outbox | Six ALPHA shares, two receipts, pending children of four and two, zero remaining entry reserve |
+| venue.sqlite | orders, slots, deliveries, cancels | One entry, six filled, four cancelled, both reports acknowledged |
+
+The journal and recovery views correspond to economic.jsonl and recovery.jsonl.
+The first contains business events. The second traces owner epochs, attempts,
+lookups and duplicate reports. All timestamps are UTC. The fixture starts at
+09:25 IST. A restart at 09:29:10 discovers a trade before the delayed report
+at 09:29:32. Only a complete terminal snapshot releases the unused four.
+
+The tests stop a subprocess before claim commit, after SEND_STARTED, after
+venue acceptance and after acknowledgement. The respective venue entry
+counts must be 1, 0, 1 and 1. Two further stops exercise delivery replay.
+A fenced absent entry consumes the claim. Uncertain writes retain the
+reservation and block new exposure. A missing child can be retried once
+after revalidation. Compare recovery with a control at the same information
+cutoff, including a scripted nonacceptance for the second checkpoint.
+
+This driver consumes scripted synthetic entries, cancellations and fill
+allocations. The caller supplies eligible calendar boundaries and advances
+virtual time. Pending protective intents do not establish working protection.
+The example has no matching algorithm, fees, risk authorization service,
+broker connection or performance estimate.

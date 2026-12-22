@@ -1,0 +1,4 @@
+{"accepted":1,"checkpoint":"CP1","claimed":1,"reserved":10,"status":"ACCEPTED"}
+{"accepted":0,"checkpoint":"CP2","claimed":1,"reserved":0,"status":"NOT_ACCEPTED"}
+{"accepted":1,"checkpoint":"CP3","claimed":1,"reserved":10,"status":"ACCEPTED"}
+{"accepted":1,"checkpoint":"CP4","claimed":1,"reserved":10,"status":"ACCEPTED"}
