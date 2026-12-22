@@ -22,6 +22,7 @@ from .synthetic import (
     EXTENDED,
     GENERATOR_VERSION,
     INTERVAL_SEC,
+    SESSION,
     SOURCE_ARTIFACT_ID,
     SyntheticDataset,
     run_name,
@@ -89,6 +90,7 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
     if source.generator_id != "nse-fictional-intraday" or source.generator_version not in (
         GENERATOR_VERSION,
         EXTENDED,
+        SESSION,
     ):
         raise ValueError("Unexpected generator identity/version")
     provenance = Provenance(

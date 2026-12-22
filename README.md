@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprint 2 accepted. Sprint 3 Step 3.1 under review.
+Private personal-trading research project. M1 offline research. Sprint 2 accepted. Sprint 3 integration ready for review.
 
 ## Safety boundary
 
@@ -597,8 +597,44 @@ time. No background process runs when the caller stops advancing the clock.
    engine.sqlite alongside journal and recovery. Normal replacement attempts
    share a three-send budget per position episode. Deadline attempts have
    a separate three-send budget per instrument and session. A working order
-   can remain unfilled after exhaustion. Step 3.6 must score such exposure
+   can remain unfilled after exhaustion. Step 3.6 scores such exposure
    explicitly at the end of the reporting window.
 
 The one-share gap fixture loses 3 against modeled risk of 1.30. The recorded
 1.70 overrun demonstrates why a stop cannot guarantee the modeled loss.
+
+## Sprint 3.6 — synthetic integration and acceptance
+
+From a clean Git checkout, choose a new output directory for each run.
+
+```powershell
+uv run --locked python -m trading.simulation.acceptance --root runs/acceptance-01
+uv run --locked pytest -q tests/test_replay.py
+```
+
+The paired RSI fixture uses a shortened fictional session, two instruments,
+four shares per entry and 10,000 opening cash. The driver freezes the verified
+input, selects visible revisions, settles each minute, monitors positions,
+evaluates the scanner and rechecks candidates at activation. It advances to
+the reporting deadline and reconciles the exchange, receipts, economic fills,
+FIFO lots, postings and equity before writing FINAL.
+
+| Case | Result | Fills | Closing equity | Uncovered quantity |
+| --- | --- | ---: | ---: | --- |
+| base | COMPLETE | 4 | 9,976.04 | none |
+| outage | QUALIFIED_UNRESOLVED_BAND | 4 | 9,976.04 | none, band gap retained |
+| lock | INCOMPLETE_CRITICAL | 3 | 9,981.97 | ALPHA short 4 |
+
+Gross realized P&L is zero in each fixture. The locked short still owes four
+shares. The separate report stress of 40 uses the last in-session upper band
+and a 10% adverse move. The current band has expired at drain, so the live
+balance stress field is null. Stress is never booked as a trade or fee.
+
+Each case exports report.json, economic.jsonl, recovery.jsonl and audit.json
+alongside two local SQLite stores. Compare economic and report SHA-256 values
+in that order with tests/golden/replay.sha256 on both systems. Run IDs, source
+and recovery evidence remain separate. The restart test kills a subprocess
+after a completed decision pass and compares continuation with reconciliation
+at the same instant. An interrupted pass is refused by this driver. Lower-level
+journal crash points are exercised separately. This bounded simulator provides
+no live execution, news feed, return forecast or evidence of profitability.

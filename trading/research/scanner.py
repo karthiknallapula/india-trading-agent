@@ -3,12 +3,11 @@
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from decimal import Context, Decimal, localcontext
-from hashlib import sha256
 from pathlib import Path
 
 from pydantic import Field, model_validator
 
-from trading.data.storage import load_dataset
+from trading.data.storage import FrozenFeed, load_dataset, manifest_digest
 from trading.data.validation import select_as_of
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 from trading.domain.reference import Direction, InstrumentStatus, SegmentKind, SessionKind
@@ -121,7 +120,7 @@ def _rank(metrics):
 
 
 def scan(
-    path: Path,
+    path: Path | FrozenFeed,
     session_id: str,
     as_of: datetime,
     config: ScanConfig,
@@ -135,7 +134,7 @@ def scan(
     t = as_of.astimezone(UTC)
     config = ScanConfig.model_validate(config)
     data, _ = load_dataset(path)
-    digest = sha256((path / "manifest.json").read_bytes()).hexdigest()
+    digest = manifest_digest(path)
     current = next(
         (
             s

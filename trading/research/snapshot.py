@@ -8,7 +8,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
-from trading.data.storage import load_dataset
+from trading.data.storage import FrozenFeed, load_dataset, manifest_digest
 from trading.data.synthetic import canonical_json
 from trading.domain import ReplayContext, SegmentKind
 from trading.domain.common import Count, Identifier, Model, PositiveCount, Sha256, UtcTimestamp
@@ -191,7 +191,7 @@ class FeatureSnapshot(Payload):
 
 
 def build_snapshot(
-    path: Path,
+    path: Path | FrozenFeed,
     instrument_id: str,
     session_id: str,
     as_of: datetime,
@@ -304,7 +304,7 @@ def build_snapshot(
         as_of=t,
         available_at=t,
         expires_at=min(seg.close_at, seg.open_at + ((t - seg.open_at) // MINUTE + 1) * MINUTE),
-        manifest_hash=sha256((path / "manifest.json").read_bytes()).hexdigest(),
+        manifest_hash=manifest_digest(path),
         config_version=config_version,
         features=tuple(features),
         inputs=refs,

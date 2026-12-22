@@ -1,0 +1,3 @@
+{"case":"base","result":"COMPLETE","open":{},"trades":4,"realized":"0","stress":"0"}
+{"case":"lock","result":"INCOMPLETE_CRITICAL","open":{"syn:ALPHA":-4},"trades":3,"realized":"0","stress":"40"}
+{"case":"outage","result":"QUALIFIED_UNRESOLVED_BAND","open":{},"trades":4,"realized":"0","stress":"0"}

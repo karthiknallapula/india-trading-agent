@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from trading.data.storage import load_dataset, query_as_of
+from trading.data.storage import FrozenFeed, load_dataset, query_as_of
 from trading.domain import Candle, MarketSession, SegmentKind
 
 MINUTE = timedelta(minutes=1)
@@ -85,7 +85,7 @@ def _windows(
 
 
 def aggregate_as_of(
-    path: Path,
+    path: Path | FrozenFeed,
     instrument_id: str,
     session_id: str,
     as_of: datetime,

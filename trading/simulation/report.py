@@ -1,0 +1,151 @@
+"""Seal the fictional session only after an independent reconciliation."""
+
+from dataclasses import asdict
+from datetime import timedelta
+from decimal import Decimal as D
+from hashlib import sha256
+
+from .events import Fill, Final, Posting, canonical, parse_line
+from .matching import short_stress
+from .run import h
+
+
+def verify(session, b):
+    j = session.j
+    inventory = {s: [] for s in session.symbols}
+    cash = j.policy.opening
+    fees = realized = posted = D(0)
+    trades = {}
+    for line in j.stores.lines():
+        r = parse_line(line)
+        p = r.payload
+        if isinstance(p, Posting):
+            posted += p.cash
+            fees += sum(v for _, v in p.costs)
+        if isinstance(p, Fill):
+            if r.trade in trades:
+                raise ValueError("Duplicate economic fill")
+            trades[r.trade] = (r.intent, abs(p.quantity), p.price)
+            q = p.quantity
+            cash -= q * p.price
+            lots = inventory[r.instrument]
+            while q and lots and lots[0][0] * q < 0:
+                qty, price = lots[0]
+                take = min(abs(qty), abs(q)) * (1 if qty > 0 else -1)
+                realized += take * (p.price - price)
+                q += take
+                if take == qty:
+                    lots.pop(0)
+                else:
+                    lots[0] = (qty - take, price)
+            if q:
+                lots.append((q, p.price))
+    for db, table in ((j.db, "receipts"), (j.venue.db, "deliveries")):
+        actual = {
+            t: (i, n, D(price))
+            for t, i, n, price in db.execute(f"SELECT trade,intent,qty,price FROM {table}")
+        }
+        if trades != actual:
+            raise ValueError("Trade mismatch")
+    if (
+        cash - fees != b.cash
+        or posted + j.policy.opening != b.cash
+        or fees != b.fees + b.fixed
+        or realized != b.realized
+    ):
+        raise ValueError("Balance mismatch")
+    exposure = {}
+    marked = b.cash
+    stress = D(0)
+    for symbol, lots in inventory.items():
+        n = sum(q for q, _ in lots)
+        if n != j.position(symbol) or lots != [(lot.quantity, lot.price) for lot in j.lots(symbol)]:
+            raise ValueError("Inventory mismatch")
+        if n:
+            exposure[symbol] = n
+            mark, fresh = j.mark_for(symbol)
+            marked = None if marked is None or not fresh else marked + n * mark
+            if n < 0 and stress is not None:
+                band = j.market.band(
+                    symbol, session.session.close_at - timedelta(microseconds=1), j.now
+                )
+                loss = short_stress(
+                    -n,
+                    -sum(q * p for q, p in lots),
+                    band.upper if band else None,
+                    mark if fresh else None,
+                    session.scenario.stress_fraction,
+                )
+                stress = None if loss is None else stress + loss
+    if marked is not None and marked != b.equity:
+        raise ValueError("Marked equity mismatch")
+    return exposure, stress, len(trades)
+
+
+def finalize(session):
+    j = session.j
+    if (
+        session.done != session.end
+        or j.db.execute("SELECT final OR busy FROM driver").fetchone()[0]
+    ):
+        raise ValueError("Expected unsealed drain boundary")
+    j.deliver()
+    j.reconcile()
+    issues = []
+    for db, name, query in (
+        (j.db, "pending", "SELECT 1 FROM activations"),
+        (j.db, "blocked", "SELECT 1 FROM blocks"),
+        (
+            j.db,
+            "reservation",
+            "SELECT 1 FROM outbox WHERE reserved>0 "
+            "OR status IN ('READY','SEND_STARTED','ACCEPTED')",
+        ),
+        (j.venue.db, "open_order", "SELECT 1 FROM orders WHERE sealed=0 OR ack_pending=1"),
+        (j.venue.db, "unreported", "SELECT 1 FROM deliveries WHERE acknowledged=0"),
+        (j.venue.db, "intervention", "SELECT 1 FROM interventions WHERE cursor IS NULL"),
+    ):
+        if db.execute(query).fetchone():
+            issues.append(name)
+    if not issues:
+        j.finalize_fees()
+    b = j.balance()
+    exposure, stress, count = verify(session, b)
+    if not b.fresh or b.equity is None:
+        issues.append("unpriced")
+    incidents = [
+        r[0]
+        for r in j.db.execute("SELECT DISTINCT kind FROM observed WHERE kind!='SLOT' ORDER BY kind")
+    ]
+    result = "COMPLETE"
+    if "QUALIFIED_UNRESOLVED_BAND" in incidents:
+        result = "QUALIFIED_UNRESOLVED_BAND"
+    if issues or exposure:
+        result = "INCOMPLETE_CRITICAL"
+    report = dict(
+        case=session.scenario.case,
+        result=result,
+        open=exposure,
+        stress=stress,
+        trades=count,
+        balance=asdict(b),
+        issues=issues,
+        incidents=incidents,
+        episodes=[dict(r) for r in j.db.execute("SELECT * FROM episodes ORDER BY id")],
+        slots=j.venue.db.execute("SELECT count(*) FROM evaluations").fetchone()[0],
+    )
+    with j.write():
+        j.stores.append(
+            j.now,
+            Final(
+                kind="FINAL",
+                result=result,
+                unresolved=sum(map(abs, exposure.values())),
+                evidence=(sha256(canonical(report)).hexdigest(),),
+                stress=stress,
+            ),
+            h("final", j.stores.experiment),
+            phase=5,
+        )
+        j.db.execute("UPDATE driver SET final=1")
+    return report

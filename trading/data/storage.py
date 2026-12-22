@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
@@ -28,7 +29,7 @@ from trading.domain import (
 from trading.domain.common import Model
 
 from .synthetic import INTERVAL_SEC, SyntheticDataset, canonical_json, run_name
-from .validation import candle_key, usable, validate_dataset
+from .validation import candle_key, select_as_of, usable, validate_dataset
 
 DATASET_ID = "synthetic-nse-v1"
 PRICE_TYPE = pa.decimal128(18, 4)
@@ -254,8 +255,34 @@ def _safe_path(root: Path, relative: str) -> Path:
     return candidate
 
 
-def load_dataset(path: Path) -> tuple[SyntheticDataset, DatasetManifest]:
+@dataclass(frozen=True, slots=True, init=False)
+class FrozenFeed:
+    """An immutable in-memory copy of one verified synthetic artifact."""
+
+    dataset: SyntheticDataset
+    manifest: DatasetManifest
+    digest: str
+
+    def __init__(self, path: Path):
+        data, manifest = load_dataset(path)
+        digest = manifest_digest(path)
+        if digest != hashlib.sha256(canonical_json(manifest.model_dump(mode="json"))).hexdigest():
+            raise ValueError("Manifest changed during load")
+        object.__setattr__(self, "dataset", data)
+        object.__setattr__(self, "manifest", manifest)
+        object.__setattr__(self, "digest", digest)
+
+
+def manifest_digest(path: Path | FrozenFeed):
+    if isinstance(path, FrozenFeed):
+        return path.digest
+    return hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
+
+
+def load_dataset(path: Path | FrozenFeed) -> tuple[SyntheticDataset, DatasetManifest]:
     """Fail closed on missing, corrupt, malformed or inconsistent artifacts."""
+    if isinstance(path, FrozenFeed):
+        return path.dataset, path.manifest
     manifest = DatasetManifest.model_validate_json(_safe_path(path, "manifest.json").read_bytes())
     if (
         manifest.dataset_id != DATASET_ID
@@ -330,7 +357,7 @@ def load_dataset(path: Path) -> tuple[SyntheticDataset, DatasetManifest]:
 
 
 def query_as_of(
-    path: Path,
+    path: Path | FrozenFeed,
     decision_as_of: datetime,
     instrument_id: str | None = None,
     *,
@@ -339,6 +366,12 @@ def query_as_of(
     """Verified snapshot read. Select latest *known* revision before quality filtering."""
     if decision_as_of.utcoffset() is None or (start_at and start_at.utcoffset() is None):
         raise ValueError("Query timestamps must be timezone-aware")
+    if isinstance(path, FrozenFeed):
+        return tuple(
+            c
+            for c in select_as_of(path.dataset.candles, decision_as_of, instrument_id)
+            if start_at is None or c.start_at >= start_at
+        )
     _, manifest = load_dataset(path)
     files = [
         str(_safe_path(path, artifact.relative_path))

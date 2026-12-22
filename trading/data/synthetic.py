@@ -27,6 +27,7 @@ from trading.domain import (
 
 GENERATOR_VERSION = "v1"
 EXTENDED = "extended-v1"
+SESSION = "session-v1"
 TICK = Decimal("0.05")
 INTERVAL_SEC = 60
 SOURCE_ID = "synthetic-fixture"
@@ -52,6 +53,17 @@ def canonical_json(value: object) -> bytes:
 def source_specification(seed: int, version: str = GENERATOR_VERSION) -> bytes:
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("Seed must be an integer in [0, 2**32)")
+    if version == SESSION:
+        return canonical_json(
+            dict(
+                generator="nse-fictional-intraday",
+                version=version,
+                seed=seed,
+                interval_sec=60,
+                calendar="fictional-8-24",
+                case="paired-long-short",
+            )
+        )
     if version == EXTENDED:
         return canonical_json(
             dict(
@@ -84,6 +96,10 @@ def generate_synthetic(seed: int = 42, *, extended: bool = False) -> SyntheticDa
 
 def _generate(seed: int, extended: bool) -> SyntheticDataset:
     version = EXTENDED if extended else GENERATOR_VERSION
+    return _fixture(seed, version)
+
+
+def _fixture(seed, version):
     spec = source_specification(seed, version)
     source = SourceRecord(
         source_id=SOURCE_ID,
@@ -129,7 +145,9 @@ def _generate(seed: int, extended: bool) -> SyntheticDataset:
         )
         for i, instrument in enumerate(instruments)
     )
-    if extended:
+    if version == SESSION:
+        return _session(spec, source, instruments, eligibility, provenance, seed)
+    if version == EXTENDED:
         return _extended(spec, source, instruments, eligibility, provenance, seed)
     sessions = []
     for day, hour, minute, duration, kind in (
@@ -256,6 +274,8 @@ def _record(
 
 
 def run_name(seed: int, version: str) -> str:
+    if version == SESSION:
+        return f"session-v1-seed-{seed}"
     return f"extended-v1-seed-{seed}" if version == EXTENDED else f"seed-{seed}"
 
 
@@ -332,3 +352,59 @@ def _extended(spec, source, instruments, eligibility, provenance, seed) -> Synth
                             _record(fields, seed, sid, trace, 1, changes, version=EXTENDED)
                         )
     return SyntheticDataset(spec, source, instruments, eligibility, tuple(sessions), tuple(candles))
+
+
+def generate_session(seed=42):
+    """Controlled, shortened fictional sessions for integration and stress tests."""
+    with localcontext(Context(prec=34)):
+        return _fixture(seed, SESSION)
+
+
+def _session(spec, source, instruments, eligibility, provenance, seed):
+    sessions = []
+    rows = []
+    rng = random.Random(seed)
+    for day, count in ((5, 8), (6, 24)):
+        start = datetime(2026, 1, day, 3, 45, tzinfo=UTC)
+        end = start + timedelta(minutes=count)
+        sid = f"paired-{day}"
+        sessions.append(
+            MarketSession(
+                session_id=sid,
+                trade_date=start.date(),
+                kind=SessionKind.SPECIAL,
+                available_at=REFERENCE_AT,
+                provenance=provenance,
+                open_at=start,
+                close_at=end,
+                segments=(
+                    SessionSegment(kind=SegmentKind.CONTINUOUS, open_at=start, close_at=end),
+                ),
+            )
+        )
+        for index, inst in enumerate(instruments):
+            # ALPHA moves down to 100, BETA moves up to 150. Only ALPHA may short.
+            sign = 1 if index == 0 else -1
+            base = 2000 + 1000 * index
+            for minute in range(count):
+                t = start + timedelta(minutes=minute)
+                opening = (base + sign * 2 * max(0, 3 - minute)) * TICK
+                close = (base + sign * 2 * max(0, 2 - minute)) * TICK
+                fields = dict(
+                    instrument_id=inst.instrument_id,
+                    interval_sec=60,
+                    start_at=t,
+                    end_at=t + timedelta(minutes=1),
+                    available_at=t + timedelta(seconds=62),
+                    open=opening,
+                    high=max(opening, close) + 2 * TICK,
+                    low=min(opening, close) - 2 * TICK,
+                    close=close,
+                    volume=rng.randint(150, 240),
+                    provenance=provenance,
+                    is_complete=True,
+                )
+                rows.append(
+                    _record(fields, seed, sid, f"{inst.symbol}-{sid}-{minute}", 0, version=SESSION)
+                )
+    return SyntheticDataset(spec, source, instruments, eligibility, tuple(sessions), tuple(rows))
