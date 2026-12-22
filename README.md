@@ -562,3 +562,43 @@ Open-position stress conservatively uses the adverse band until coverage
 verification is integrated. Automated position sizing, protection monitoring
 and liquidation actions belong to Step 3.5. News and filings remain optional
 timestamped research inputs. The synthetic RSI fixture does not consume them.
+
+## Sprint 3.5 — Risk sizing and independent protection
+
+Run `uv run --locked pytest tests/test_protection.py -q` for the synthetic
+risk scenarios. The golden file tests/golden/protection.jsonl uses seconds
+from the fixture start or seconds before the final session close. All limits
+and amounts are illustrative. No broker integration is involved.
+
+GuardedReplay extends FundedReplay for one synthetic session. Supply an
+explicit risk.Limits profile and a fresh journal pair. The frozen binding
+includes position, share, gross exposure, per-trade loss, child, scanner
+and write caps. The independent monitor and settlement driver use virtual
+time. No background process runs when the caller stops advancing the clock.
+
+1. Preserve the RSI rule. Include a one-minute ATR feature in the scanner
+   with required=False. Provide the matching original minute candle and
+   the post-latency scan to activate_batch. Orders require valid current
+   evidence. No signal, an unavailable ATR or an expired candidate cannot
+   create an entry. Fixture tests also use explicit pre-sized synthetic
+   entries to isolate individual failure cases.
+2. Process due bars with settle. It delivers reports and runs the monitor.
+   Between bars, advance to each relevant timer and call monitor for
+   delayed reports, working confirmations, cancels, eligibility changes
+   and deadlines. Pass revoked instruments explicitly. Use scan to run
+   the monitor before a scanner callback. A scanner exception propagates
+   after that pass so the replay driver can handle the failure.
+3. Each confirmed entry trade reserves a separate stop at the frozen prices.
+   Acknowledgement alone gives no verified coverage. Replacement waits for
+   cancellation reconciliation and uses only the remaining position. The
+   optional emergency_band profile allows an adverse endpoint only for
+   protective or deadline actions. It cannot invent a fill.
+4. Inspect decisions, cover, safety, episodes, writes and control_log in
+   engine.sqlite alongside journal and recovery. Normal replacement attempts
+   share a three-send budget per position episode. Deadline attempts have
+   a separate three-send budget per instrument and session. A working order
+   can remain unfilled after exhaustion. Step 3.6 must score such exposure
+   explicitly at the end of the reporting window.
+
+The one-share gap fixture loses 3 against modeled risk of 1.30. The recorded
+1.70 overrun demonstrates why a stop cannot guarantee the modeled loss.

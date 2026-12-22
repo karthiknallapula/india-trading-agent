@@ -169,6 +169,9 @@ class Journal:
         self.order_event(o, "RESERVED")
         self.reserve(o, "CLAIM")
 
+    def authorization_source(self, signal):
+        return signal, "SCRIPTED"
+
     def authorize(self, o):
         pass
 
@@ -191,16 +194,17 @@ class Journal:
             ).rowcount:
                 return False
             self.authorize(o)
+            decision, reason = self.authorization_source(signal)
             self.stores.append(
                 self.now,
                 Verdict(
                     kind="VERDICT",
-                    decision=signal,
+                    decision=decision,
                     state="ALLOWED",
                     policy=o.policy,
-                    reason="SCRIPTED",
+                    reason=reason,
                 ),
-                signal,
+                decision,
                 instrument=o.instrument_id,
             )
             self.enqueue(o)
@@ -230,6 +234,9 @@ class Journal:
     def blocked(self, row):
         return self.db.execute("SELECT 1 FROM blocks").fetchone()
 
+    def before_send(self, o):
+        pass
+
     def dispatch(self, i, *, decline=False, revalidate=None):
         with self.write():
             row = self.row(i)
@@ -249,6 +256,7 @@ class Journal:
                 "WHERE intent=?",
                 (self.epoch, i),
             )
+            self.before_send(o)
             self.audit("SEND_STARTED", o.purpose, (i,))
         self.hook("CP2")
         if not decline:

@@ -1,0 +1,6 @@
+{"case":"S3-05","trigger":"99","stop":"98.90","close":"98.60","replacement":"98.60","cancel":422,"submit":423,"working":424,"first":480}
+{"case":"S3-08","limits":["100","99.95","99.90"],"seconds_before_close":[600,477,357]}
+{"case":"S3-15","entry":"100","exit":"97","risk":"1.30","loss":"3","overrun":"1.70"}
+{"case":"S3-21","prior":"98.90","close":"97.50","limit":"97.50"}
+{"case":"S3-26","resume_before_close":210,"cancel_before_close":209,"working_before_close":208,"first_before_close":180}
+{"case":"S3-27","price":"98.50","trigger":"98.95","limit":"98.85","children":1}

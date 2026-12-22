@@ -126,6 +126,7 @@ class FundedReplay(Replay):
         self.update(p.cash, sum(v for _, v in costs), p.realized)
         self.stores.append(self.now, p, tid, **ids)
         self.verify()
+        return p
 
     def hold_price(self, o):
         if o.purpose != "ENTRY":
@@ -178,6 +179,9 @@ class FundedReplay(Replay):
         age = self.now - datetime.fromisoformat(r["bar_end"])
         return D(r["price"]), timedelta(0) <= age <= timedelta(seconds=120)
 
+    def verified_limit(self, lot):
+        return None
+
     @exact
     def balance(self):
         r = self.state()
@@ -220,7 +224,9 @@ class FundedReplay(Replay):
                         (lot.trade, abs(lot.quantity)),
                     ).fetchone()
                     prior = self.prior(order_id(child[0])) if child else ZERO
-                    stress += open_risk(lot, mark, b, self.fees, self.policy, prior=prior)
+                    stress += open_risk(
+                        lot, mark, b, self.fees, self.policy, self.verified_limit(lot), prior
+                    )
         equity = cash + market_value if known else None
         if known:
             high = max(high, equity)

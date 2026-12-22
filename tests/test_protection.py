@@ -1,0 +1,489 @@
+"""Risk and independent protection scenarios on the actual synthetic exchange."""
+
+import json
+from contextlib import closing
+from decimal import Decimal as D
+from pathlib import Path
+
+import pytest
+from test_accounting import policy
+from test_exchange import SESSION, A, B, bar, children, market, send, step
+
+from trading.simulation.clock import Clock
+from trading.simulation.demo import ENTRY, EXPERIMENT, SIGNAL, T, at, entry
+from trading.simulation.guarded import GuardedReplay
+from trading.simulation.ledger import Veto
+from trading.simulation.risk import Limits, exit_price, levels, preflight
+from trading.simulation.run import h
+from trading.simulation.stores import stamp
+
+G = {
+    r["case"]: r
+    for r in map(
+        json.loads, (Path(__file__).parent / "golden/protection.jsonl").read_text().splitlines()
+    )
+}
+
+
+def limits(**opts):
+    return Limits(
+        **(
+            dict(
+                version="test",
+                per_trade=D(100),
+                gross=D(5000),
+                quantity=20,
+                positions=3,
+                children=5,
+                writes_per_second=10,
+                scan_capacity=5,
+                reconcile_us=1000000,
+            )
+            | opts
+        )
+    )
+
+
+def replay(root, *, create=True, m=None, p=None, clock=None, **opts):
+    return closing(
+        GuardedReplay(
+            root,
+            EXPERIMENT,
+            h("guard"),
+            clock or Clock(),
+            T,
+            m or market(),
+            p or policy(gap_ticks=1),
+            limits(**opts),
+            create=create,
+        )
+    )
+
+
+def tick(j, t):
+    j.advance(at(t))
+    j.monitor()
+
+
+def status(j):
+    return {r[0] for r in j.db.execute("SELECT kind FROM observed")}
+
+
+def prices(j):
+    return [
+        D(json.loads(r[0])["limit"])
+        for r in j.venue.db.execute(
+            """SELECT body FROM orders WHERE json_extract(body,'$.purpose')='REDUCE' ORDER BY seq"""
+        )
+    ]
+
+
+def test_gap(tmp_path):
+    g = G["S3-05"]
+    with replay(tmp_path) as j:
+        o = entry(j).model_copy(
+            update={"child_trigger": D(g["trigger"]), "child_limit": D(g["stop"])}
+        )
+        j.admit(o, SIGNAL)
+        j.dispatch(ENTRY)
+        step(j, bar(60, vol=0))
+        step(j, bar(120))
+        i = children(j)[0]
+        assert j.coverage(A)["PENDING"] == 10
+        tick(j, 183)
+        assert j.coverage(A)["VERIFIED"] == 10
+        step(j, bar(240, ("101", "102", "100", "101")))
+        step(j, bar(300, ("100", "101", "98", "99")))
+        assert j.coverage(A)["TRIGGERED"] == 10
+        assert not j.cancelled(i)
+        step(j, bar(360, ("98.60", "98.70", "98.50", "98.60")))
+        assert j.cancelled(i)
+        assert j.now == at(g["cancel"]) and prices(j) == []
+        tick(j, g["submit"])
+        assert prices(j) == [D(g["replacement"])]
+        r = j.venue.db.execute(
+            "SELECT * FROM orders JOIN active USING(intent) ORDER BY seq DESC"
+        ).fetchone()
+        assert r["working"] == stamp(at(g["working"]))
+        assert r["next_bar"] == stamp(at(g["first"]))
+        assert j.row(i)["reserved"] == 0
+
+
+def test_gap_loss(tmp_path):
+    g = G["S3-15"]
+    with replay(tmp_path) as j:
+        send(j, 1)
+        step(j, bar(60, vol=0))
+        step(j, bar(120))
+        tick(j, 183)
+        c = j.db.execute("SELECT * FROM cover").fetchone()
+        assert c["trigger_bar"] == stamp(at(240)) and c["match_bar"] == stamp(at(300))
+        step(j, bar(240, ("100", "100", "98", "98")))
+        step(j, bar(300, ("97", "98", "96", "97")))
+        tick(j, 363)
+        step(j, bar(420, ("97", "98", "96", "97")))
+        r = j.db.execute("SELECT * FROM episodes").fetchone()
+        assert D(r["budget"]) == D(g["risk"]) and -D(r["net"]) == D(g["loss"])
+        assert D(r["overrun"]) == D(g["overrun"]) and r["closed"]
+
+
+def test_through_stop(tmp_path):
+    g = G["S3-27"]
+    with replay(tmp_path) as j:
+        send(j, 5)
+        step(j, bar(60, ("98.50", "100", "98", "99"), vol=4))
+        assert "FILL_THROUGH_STOP" in status(j)
+        assert j.cancelled(ENTRY) and len(children(j)) == g["children"]
+        assert j.coverage(A)["PENDING"] == 2
+        tick(j, 123)
+        assert j.row(ENTRY)["reserved"] == 0
+        assert j.coverage(A)["VERIFIED"] == 2
+        assert j.position(A) == 2
+
+
+def late_entry(j):
+    j.advance(at(4319))
+    o = entry(j).model_copy(update=dict(quantity=1, expires_at=at(4379)))
+    j.admit(o, SIGNAL)
+    j.dispatch(ENTRY)
+    step(j, bar(4320))
+    return children(j)[0]
+
+
+def test_deadline_budget(tmp_path):
+    g = G["S3-08"]
+    with replay(tmp_path) as j:
+        child = late_entry(j)
+        j.cancel_order(dict((o.intent_id, o) for _, o in j.orders())[child])
+        j.advance(at(4383))
+        j.reconcile()
+        j.advance(at(4680))
+        j.mark(A, [bar(4620, available_at=at(4680))])
+        j.monitor()
+        assert prices(j) == [D(100)]
+        step(j, bar(4740, ("99.95", "100", "99", "99.95")))
+        tick(j, 4803)
+        step(j, bar(4860, ("99.90", "99.95", "99", "99.90")))
+        tick(j, 4923)
+        step(j, bar(4980, ("99.90", "99.90", "99", "99.90")))
+        assert prices(j) == list(map(D, g["limits"]))
+        assert j.state_for(A)["normal"] == 0 and j.state_for(A)["deadline"] == 3
+        assert "EXIT_BUDGET_EXHAUSTED" in status(j)
+        assert not j.cancelled(j.state_for(A)["active"])
+    with replay(tmp_path, create=False) as j:
+        j.monitor()
+        assert len(prices(j)) == 3
+
+
+def test_outage(tmp_path):
+    g = G["S3-26"]
+    m = market(
+        bands=(
+            B.model_copy(update={"until": at(4650)}),
+            B.model_copy(update={"effective": at(5070)}),
+        )
+    )
+    with replay(tmp_path, m=m, clock=Clock(max_delivery_us=0), emergency_band=True) as j:
+        child = late_entry(j)
+        for start in range(4440, 5040, 60):
+            step(j, bar(start))
+            assert not j.cancelled(child)
+        assert "EXIT_PREFLIGHT_FAILED" in status(j)
+        tick(j, 5280 - g["resume_before_close"])
+        assert j.cancelled(child)
+        tick(j, 5280 - g["cancel_before_close"])
+        r = j.venue.db.execute(
+            "SELECT * FROM orders JOIN active USING(intent) ORDER BY seq DESC"
+        ).fetchone()
+        assert r["working"] == stamp(at(5280 - g["working_before_close"]))
+        assert r["next_bar"] == stamp(at(5280 - g["first_before_close"]))
+
+
+def test_prices():
+    g = G["S3-21"]
+    assert exit_price(B, "SELL", D(g["close"]), True, D(g["prior"]), limits(), "PROTECT") == D(
+        g["limit"]
+    )
+    assert exit_price(B, "BUY", D("102.51"), True, D(101), limits(), "PROTECT") == D("102.55")
+    with pytest.raises(Veto):
+        exit_price(B, "SELL", None, False, None, limits(), "PROTECT")
+    with pytest.raises(Veto):
+        exit_price(B, "SELL", None, False, None, limits(emergency_band=True), "STRATEGY")
+    with pytest.raises(Veto):
+        exit_price(B, "SELL", D(90), True, D(90), limits(), "DEADLINE")
+    assert levels(B, "BUY", D("100.03"), D("1.01"), limits()) == (100, D("98.95"), D("98.85"))
+    assert levels(B, "SELL", D("99.98"), D("1.01"), limits()) == (100, D("101.05"), D("101.15"))
+    with pytest.raises(Veto):
+        levels(B, "BUY", D(100), None, limits())
+    with pytest.raises(Veto):
+        preflight(Clock(), SESSION, at(5095), limits(), cancel=True)
+
+
+def test_short_replacement(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 2, short=True)
+        step(j, bar(60))
+        step(j, bar(180, ("100", "102", "99", "102")))
+        step(j, bar(240, ("103", "104", "102", "103")))
+        tick(j, 303)
+        assert prices(j) == [103]
+        step(j, bar(360, ("102", "103", "102", "103")))
+        assert j.position(A) == 0
+
+
+def test_late_fill_shrinks_replacement(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 5)
+        step(j, bar(60))
+        step(j, bar(180, ("100", "100", "98", "99")))
+        step(j, bar(240, vol=4), 30_000_000)
+        assert j.position(A) == 5
+        tick(j, 303)
+        assert j.position(A) == 3
+        assert j.row(j.state_for(A)["active"])["reserved"] == 3
+        tick(j, 332)
+        assert j.position(A) == 3
+
+
+def test_scanner_unavailable(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 4)
+        step(j, bar(60, vol=4))
+        j.advance(at(123))
+        with pytest.raises(ZeroDivisionError):
+            j.scan(lambda ids: 1 / 0)
+        assert j.coverage(A)["VERIFIED"] == 2
+        j.monitor(revoked=(A,))
+        assert j.cancelled(ENTRY)
+        assert not j.cancelled(children(j)[0])
+
+
+def test_batch_from_real_scanner(tmp_path):
+    from dataclasses import replace
+
+    from test_simulation import SEC, config, decisions
+
+    from trading.data.storage import publish_dataset
+    from trading.data.synthetic import generate_synthetic
+    from trading.domain.reference import Eligibility
+    from trading.research.scanner import ScanConfig, scan
+    from trading.research.snapshot import FeatureSpec
+    from trading.simulation.batch import Batch, EntryCheck
+    from trading.simulation.matching import Market
+
+    data = generate_synthetic(extended=True)
+    eligible = data.eligibility[1].model_copy(
+        update={"short": Eligibility.ELIGIBLE, "short_research_screen": Eligibility.ELIGIBLE}
+    )
+    path = publish_dataset(
+        tmp_path / "data", replace(data, eligibility=(data.eligibility[0], eligible))
+    )
+    session = data.sessions[2]
+    t = session.open_at
+    run = config()
+    run = run.model_copy(
+        update={
+            "screen": ScanConfig(
+                capacity=2,
+                specs=(
+                    *run.screen.specs,
+                    FeatureSpec(name="atr", minutes=1, period=3, required=False),
+                ),
+            )
+        }
+    )
+    now = t + 183 * SEC
+    report = scan(path, session.session_id, now, run.screen)
+    entries = tuple(
+        EntryCheck(candidate=c, original=s, state=st, state_as_of=now)
+        for _, (c, s, st) in decisions(path, run)
+    )
+    batch = Batch(report=report, strategy=run.strategy, entries=entries[::-1], at=now)
+    bands = tuple(
+        B.model_copy(
+            update=dict(
+                session=session.session_id,
+                instrument=e.candidate.instrument_id,
+                effective=t,
+                published=t,
+                until=session.close_at,
+                upper=D("200"),
+            )
+        )
+        for e in entries
+    )
+    m = Market(session=session, bands=bands, participation=D("0.5"), entry_ttl_us=run.ttl_us)
+    bars = {c.instrument_id: c for c in data.candles if c.end_at == t + 180 * SEC}
+    with closing(
+        GuardedReplay(
+            tmp_path / "run",
+            run.experiment,
+            h("run"),
+            run.clock,
+            t,
+            m,
+            policy(
+                opening=run.initial_cash,
+                schedules=(
+                    policy().schedules[0].model_copy(update={"end": t.date() + 86400 * SEC}),
+                ),
+            ),
+            limits(),
+            create=True,
+        )
+    ) as j:
+        j.advance(now)
+        a, b = j.activate_batch(run, batch, bars)
+        assert a.allowed and a.quantity == 1 and a.reserve == 200
+        assert not b.allowed and b.reason == "NO_FUNDED_LOT"
+        assert j.activate_batch(run, batch, bars)[0].reason == "DUPLICATE_ENTRY"
+        assert j.db.execute("SELECT count(*) FROM claims").fetchone()[0] == 1
+        with pytest.raises(ValueError):
+            j.activate_batch(run, batch.model_copy(update={"at": t}), bars)
+        assert j.venue.db.execute("SELECT count(*) FROM orders").fetchone()[0] == 1
+
+
+def test_unconfirmed_prevents_duplicate(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 2)
+
+        def crash(stage):
+            if stage == "CP2":
+                raise InterruptedError
+
+        j.hook = crash
+        with pytest.raises(InterruptedError):
+            step(j, bar(60))
+        j.monitor()
+        assert j.coverage(A)["UNKNOWN"] == 2
+        j.request_exit(A, "STRATEGY")
+        j.monitor()
+        assert not prices(j)
+    with replay(tmp_path, create=False) as j:
+        j.monitor()
+        assert j.venue.db.execute("SELECT count(*) FROM orders").fetchone()[0] == 2
+        assert len(children(j)) == 1
+
+
+def test_child_limits(tmp_path):
+    with replay(tmp_path, children=1) as j:
+        send(j, 6)
+        step(j, bar(60, vol=4))
+        step(j, bar(120, vol=4))
+        assert j.coverage(A)["PENDING"] == 2
+        assert j.coverage(A)["VERIFIED"] == 2
+        assert "COVERAGE_FAILURE" in status(j)
+        assert j.cancelled(ENTRY)
+
+
+def test_rate_and_position_caps(tmp_path):
+    with replay(tmp_path, quantity=1) as j:
+        with pytest.raises(Veto):
+            send(j, 2)
+        assert j.row(ENTRY) is None
+    with replay(tmp_path / "gross", gross=D(150)) as j:
+        with pytest.raises(Veto):
+            send(j, 2)
+    with replay(tmp_path / "budget", per_trade=D(2)) as j:
+        with pytest.raises(Veto):
+            send(j, 2)
+
+
+def test_late_working(tmp_path):
+    with replay(tmp_path, working_delay_us=70000000) as j:
+        send(j, 2)
+        step(j, bar(60))
+        tick(j, 184)
+        assert j.coverage(A)["PENDING"] == 2
+        assert "COVERAGE_FAILURE" in status(j)
+
+
+def test_clock_preflight_preserves_stop(tmp_path):
+    with replay(tmp_path, writes_per_second=1) as j:
+        send(j, 2)
+        step(j, bar(60))
+        j.request_exit(A, "STRATEGY")
+        tick(j, 124)
+        assert not j.cancelled(children(j)[0])
+        assert "EXIT_PREFLIGHT_FAILED" in status(j)
+
+
+def test_reduce_crash_rechecks_and_counts_again(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 2)
+        step(j, bar(60))
+        j.request_exit(A, "STRATEGY")
+        tick(j, 123)
+
+        def crash(stage):
+            if stage == "CP2":
+                raise InterruptedError
+
+        j.hook = crash
+        with pytest.raises(InterruptedError):
+            tick(j, 124)
+        active = j.state_for(A)["active"]
+        assert not prices(j) and j.state_for(A)["normal"] == 1
+    with replay(tmp_path, create=False) as j:
+        assert j.row(active)["status"] == "REVALIDATE"
+        j.monitor()
+        j.monitor()
+        assert j.row(active)["status"] == "ACCEPTED" and j.state_for(A)["normal"] == 2
+        assert j.state_for(A)["deadline"] == 0 and len(prices(j)) == 1
+
+
+def test_normal_attempts_do_not_consume_deadline_budget(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 1)
+        step(j, bar(60))
+        j.request_exit(A, "STRATEGY")
+        tick(j, 123)
+        tick(j, 124)
+        for start in (180, 300, 420):
+            step(j, bar(start, ("97", "97", "96", "97"), vol=1))
+            tick(j, start + 63)
+        assert j.state_for(A)["normal"] == 3
+        assert j.state_for(A)["deadline"] == 0
+        assert not j.cancelled(j.state_for(A)["active"])
+        assert len(prices(j)) == 3
+        assert "EXIT_BUDGET_EXHAUSTED" in status(j)
+
+
+def test_stateless_trigger_price_is_recomputed(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 1)
+        step(j, bar(60))
+        step(j, bar(180, ("100", "101", "98", "99")))
+        step(j, bar(240, ("97.50", "97.60", "97.45", "97.50")))
+        tick(j, 303)
+        assert prices(j) == [D("97.50")]
+        step(j, bar(360, ("97.45", "97.60", "97.40", "97.50")))
+        assert j.position(A) == 0
+        assert j.balance().realized == D("-2.50")
+
+
+def test_rejected_child_emergency_residual(tmp_path, monkeypatch):
+    with replay(tmp_path) as j:
+        send(j, 2)
+        dispatch = j.dispatch
+
+        def decline(i, **kwargs):
+            dispatch(i, decline=i in children(j), **kwargs)
+
+        monkeypatch.setattr(j, "dispatch", decline)
+        step(j, bar(60))
+        assert j.row(children(j)[0])["status"] == "NOT_ACCEPTED"
+        assert "COVERAGE_FAILURE" in status(j)
+        assert prices(j) == [100]
+        assert j.state_for(A)["normal"] == 1
+
+
+def test_stop_pinned_kept(tmp_path):
+    with replay(tmp_path, per_trade=D(200)) as j:
+        j.admit(entry(j).model_copy(update=dict(child_trigger=D(91), child_limit=D(90))), SIGNAL)
+        j.dispatch(ENTRY)
+        step(j, bar(60))
+        j.request_exit(A, "STRATEGY")
+        tick(j, 123)
+        assert not j.cancelled(children(j)[0])
+        assert j.db.execute("SELECT reason FROM control_log").fetchone()[0] == "BAND_LOCK"
