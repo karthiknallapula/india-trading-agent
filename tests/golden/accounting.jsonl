@@ -1,0 +1,4 @@
+{"case":"S3-10","cash":"354","restricted":"100","collateral":"100","free":"154","equity":"256","realized":"4","unrealized":"2"}
+{"case":"S3-11","loss":"5","increment":"95","projected":"100","second_projection":"53"}
+{"case":"S3-12","raw":"81.51516","adjustment":"0.00484","rounded":"81.52"}
+{"case":"S3-18","entry":"5.9068586","exit":"5.9285267261","risk":"12.9853853261"}

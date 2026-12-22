@@ -526,3 +526,39 @@ alongside journal, observed, positions and receipts in engine.sqlite.
 This is a one-session offline driver. The caller supplies scheduled evidence
 and authorized orders. Fill postings are gross. FIFO accounting, charges,
 risk sizing, autonomous exit management and final scoring remain later steps.
+
+## Sprint 3.4 — Synthetic financial accounting
+
+Run `uv run --locked pytest tests/test_accounting.py -q` to exercise the funded
+replay. The earlier restart demo intentionally retains its gross-only fixtures.
+Use trading.simulation.ledger.FundedReplay with a fresh database pair and an
+explicit accounting.Policy for one synthetic scope and one IST trade date.
+The manifest binds the initial cash, caps, gap assumptions and dated fee
+schedule. A schedule must already be known at replay start and cover the
+session date. A and B are illustrative research scenarios. OFF isolates
+zero-cost calculations. These are not current broker tariffs.
+
+- balance() reports cash, net equity, gross realized and unrealized P&L,
+  pending funds, short restrictions, available buying power, fees, fixed
+  costs, high-water equity, losses and projected stress.
+- Fills and broker interventions consume FIFO inventory in the receipt
+  transaction. A partial execution pays the change in cumulative order
+  charges. Potential exit costs are reservations, separate from paid costs.
+- settle() values a valid close using its visible revision. mark() can
+  incorporate a later published revision without changing a settled trade.
+  Missing marks leave equity unknown. Marks over 120 seconds old prevent
+  increases in exposure.
+- finalize_fees() requires session close, released orders and drained
+  deliveries. It posts one half-up adjustment to paise across the session.
+  Reopening the same pair preserves that adjustment.
+
+Inspect account, fifo, turnover, valuations, holds, charges and journal in
+engine.sqlite. Monetary columns are exact decimal text. Use Python Decimal
+for reconciliation. The tests compare independent numerical fixtures in
+tests/golden/accounting.jsonl with the ledger and check cumulative charges
+against an independent rational calculation.
+
+Open-position stress conservatively uses the adverse band until coverage
+verification is integrated. Automated position sizing, protection monitoring
+and liquidation actions belong to Step 3.5. News and filings remain optional
+timestamped research inputs. The synthetic RSI fixture does not consume them.

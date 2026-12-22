@@ -137,6 +137,9 @@ class Journal:
             **times,
         )
 
+    def reserve_amount(self, o, n):
+        return n * o.limit
+
     def reserve(self, o, reason):
         n = self.row(o.intent_id)["reserved"]
         with localcontext() as ctx:
@@ -149,7 +152,7 @@ class Journal:
                     pending=n,
                     verified=0,
                     unknown=0,
-                    amount=n * o.limit,
+                    amount=self.reserve_amount(o, n),
                     residual=0,
                     reason=reason,
                 ),
@@ -165,6 +168,9 @@ class Journal:
         )
         self.order_event(o, "RESERVED")
         self.reserve(o, "CLAIM")
+
+    def authorize(self, o):
+        pass
 
     def admit(self, o, signal, *, timer=None):
         o = AuthorizedOrder.model_validate(o)
@@ -184,6 +190,7 @@ class Journal:
                 "INSERT OR IGNORE INTO claims VALUES(?,?)", (signal, o.intent_id)
             ).rowcount:
                 return False
+            self.authorize(o)
             self.stores.append(
                 self.now,
                 Verdict(
@@ -220,13 +227,16 @@ class Journal:
             self.db.execute("DELETE FROM timers WHERE id=?", (o.intent_id,))
             self.reserve(o, status)
 
+    def blocked(self, row):
+        return self.db.execute("SELECT 1 FROM blocks").fetchone()
+
     def dispatch(self, i, *, decline=False, revalidate=None):
         with self.write():
             row = self.row(i)
             if (
                 not row
                 or row["status"] != ("READY" if revalidate is None else "REVALIDATE")
-                or self.db.execute("SELECT 1 FROM blocks").fetchone()
+                or self.blocked(row)
             ):
                 raise RuntimeError("Not dispatchable")
             o = decode(row).model_copy(update={"owner_epoch": self.epoch})
@@ -428,22 +438,7 @@ class Journal:
             effective=start + MIN,
             evaluated=datetime.fromisoformat(t["evaluated"]),
         )
-        with localcontext() as ctx:
-            ctx.prec = 64
-            self.stores.append(
-                self.now,
-                Posting(
-                    kind="POSTING",
-                    lots=((tid, signed),),
-                    cash=-signed * price,
-                    collateral=Decimal(0),
-                    restricted=Decimal(0),
-                    realized=Decimal(0),
-                    costs=(),
-                ),
-                tid,
-                **ids,
-            )
+        self.post_fill(ids, signed, price)
         self.reserve(o, "FILL")
         if o.purpose != "ENTRY":
             return True
@@ -472,3 +467,21 @@ class Journal:
             )
         )
         return True
+
+    def post_fill(self, ids, signed, price):
+        with localcontext() as ctx:
+            ctx.prec = 64
+            self.stores.append(
+                self.now,
+                Posting(
+                    kind="POSTING",
+                    lots=((ids["trade"], signed),),
+                    cash=-signed * price,
+                    collateral=Decimal(0),
+                    restricted=Decimal(0),
+                    realized=Decimal(0),
+                    costs=(),
+                ),
+                ids["trade"],
+                **ids,
+            )

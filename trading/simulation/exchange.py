@@ -1,14 +1,14 @@
 """One synthetic session. The caller advances virtual time in cutoff order."""
 
 from datetime import datetime, timedelta
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from functools import partial
 
 from trading.execution.contracts import AuthorizedOrder
 from trading.research.identity import decimal_text
 
 from .clock import MIN, final_close, first_bar
-from .events import BLOCKS, Fill, Incident, Posting, Slot
+from .events import BLOCKS, Fill, Incident, Slot
 from .journal import Journal, decode
 from .matching import Band, Market, aligned, quote
 from .run import external_id, h, order_id, trade_id
@@ -16,6 +16,8 @@ from .stores import atomic, stamp
 from .venue_store import VenueStore, guard
 
 DDL = """
+CREATE TABLE IF NOT EXISTS closes(instrument TEXT,start TEXT,price TEXT,
+ PRIMARY KEY(instrument,start));
 CREATE TABLE IF NOT EXISTS active(intent TEXT PRIMARY KEY REFERENCES orders(intent),
  next_bar TEXT,trigger_end TEXT,trigger_due TEXT);
 CREATE TABLE IF NOT EXISTS evaluations(instrument TEXT,start TEXT,cutoff TEXT,revision INTEGER,
@@ -217,6 +219,11 @@ class Exchange(VenueStore):
                     qualified,
                 ),
             )
+            if quality == "VALID":
+                self.db.execute(
+                    "INSERT INTO closes VALUES(?,?,?)",
+                    (instrument, stamp(start), decimal_text(bar.close)),
+                )
             self.finalize(now)
         return quality, used
 
@@ -461,9 +468,6 @@ class Replay(Journal):
             if not n or not self.once(tid, symbol, "EXTERNAL"):
                 continue
             price = Decimal(r["price"])
-            with localcontext() as ctx:
-                ctx.prec = 64
-                cash = -n * price
             self.db.execute(
                 """INSERT INTO positions VALUES(?,?) ON CONFLICT(instrument)
                 DO UPDATE SET quantity=quantity+excluded.quantity""",
@@ -484,20 +488,7 @@ class Replay(Journal):
                 effective=datetime.fromisoformat(r["notice"]),
                 evaluated=datetime.fromisoformat(r["final_at"]),
             )
-            self.stores.append(
-                self.now,
-                Posting(
-                    kind="POSTING",
-                    lots=((tid, n),),
-                    cash=cash,
-                    collateral=Decimal(0),
-                    restricted=Decimal(0),
-                    realized=Decimal(0),
-                    costs=(),
-                ),
-                tid,
-                **ids,
-            )
+            self.post_fill(ids, n, price)
 
     def receipt(self, t):
         self.external(t["seq"])
