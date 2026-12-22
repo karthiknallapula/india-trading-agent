@@ -30,3 +30,6 @@ config/local/
 .vscode/
 .DS_Store
 Thumbs.db
+# Local simulator journal and independent venue database
+*.sqlite
+*.sqlite-*
