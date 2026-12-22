@@ -1,0 +1,6 @@
+{"side":"BUY","ohlc":["99","99","98","99"],"limit":"100","offset":1,"price":"99"}
+{"side":"SELL","ohlc":["101","102","101","101"],"limit":"100","offset":1,"price":"101"}
+{"side":"SELL","ohlc":["110","110","110","110"],"limit":"110","offset":0,"price":null}
+{"side":"BUY","ohlc":["100","101","100","100"],"limit":"100","offset":0,"price":null}
+{"side":"BUY","ohlc":["99","101","98","100"],"limit":"100","offset":2,"price":"99.10"}
+{"side":"SELL","ohlc":["101","102","99","100"],"limit":"100","offset":2,"price":"100.90"}

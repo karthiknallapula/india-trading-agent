@@ -489,3 +489,40 @@ allocations. The caller supplies eligible calendar boundaries and advances
 virtual time. Pending protective intents do not establish working protection.
 The example has no matching algorithm, fees, risk authorization service,
 broker connection or performance estimate.
+
+## Sprint 3.3 — Synthetic exchange
+
+Run the deterministic venue scenarios with
+`uv run --locked pytest tests/test_exchange.py -q`. The JSONL quote
+fixtures in tests/golden/matching.jsonl are independent expected values.
+The Step 3.2 command remains a separate scripted restart demonstration.
+
+Use trading.simulation.exchange.Replay with a fresh database pair and
+a frozen Market containing one synthetic session, effective-dated bands,
+participation, entry TTL in microseconds and adverse offset in whole ticks.
+Optional first_starts are per-intent lower bounds. Admission consumes an
+already authorized synthetic fixture. No real broker credentials are used.
+
+1. Advance virtual time and dispatch authorized intents. The venue checks
+   session, tick, lot, price bounds, validity and working latency.
+2. Call settle once per instrument and continuous minute at bar end plus
+   publication allowance. Pass all candidate revisions, or an empty sequence
+   for missing evidence. Settle every due slot before advancing past it.
+3. Call deliver at scheduled observation times. Call reconcile to recover
+   authoritative quantities and release terminal reservations. Protective
+   children are reserved on receipt and still require explicit dispatch.
+4. For a scripted broker intervention, intervene cancels the affected
+   orders and waits for eligible bars. The explicit survivor parameter
+   exercises a race only. SIGN_FLIP blocks additional dispatch.
+
+The matcher uses strict trade-through, shared volume rounded down to lots,
+then protective, reducing and entry priority. Ties use working time and order
+ID. A valid trigger cannot fill in its trigger bar. Unknown bands suppress
+inference, cancel entry remainders and preserve protective commitments.
+A lost exit slot leaves QUALIFIED_UNRESOLVED_BAND in the observed table.
+Review evaluations, allocations, active and interventions in venue.sqlite
+alongside journal, observed, positions and receipts in engine.sqlite.
+
+This is a one-session offline driver. The caller supplies scheduled evidence
+and authorized orders. Fill postings are gross. FIFO accounting, charges,
+risk sizing, autonomous exit management and final scoring remain later steps.

@@ -29,14 +29,16 @@ class Journal:
         create=False,
         complete=True,
         hook=lambda stage: None,
+        venue_factory=VenueStore,
     ):
         self.stores = Stores(
             root, experiment, h("binding", manifest, clock, start), start, create=create
         )
         self.db = self.stores.engine
-        self.venue = VenueStore(self.stores.venue, clock)
+
         self.hook = hook
         try:
+            self.venue = venue_factory(self.stores.venue, clock)
             with atomic(self.db):
                 self.db.execute("UPDATE meta SET epoch=epoch+1")
                 self.epoch, t = self.db.execute("SELECT epoch,instant FROM meta").fetchone()
@@ -110,7 +112,7 @@ class Journal:
                 h("block", code),
             )
 
-    def order_event(self, o, status):
+    def order_event(self, o, status, **times):
         i = o.intent_id
         row = self.row(i)
         self.stores.append(
@@ -129,7 +131,10 @@ class Journal:
             i,
             instrument=o.instrument_id,
             intent=i,
-            order=order_id(i) if status in ("ACCEPTED", "CANCELLED") else None,
+            order=order_id(i)
+            if status in ("ACCEPTED", "CANCELLED", "EXPIRED", "TRIGGERED_UNFILLED")
+            else None,
+            **times,
         )
 
     def reserve(self, o, reason):
@@ -204,7 +209,7 @@ class Journal:
         return True
 
     def finish(self, o, status):
-        terminal = status in ("NOT_ACCEPTED", "CANCELLED")
+        terminal = status in ("NOT_ACCEPTED", "CANCELLED", "EXPIRED")
         self.db.execute(
             "UPDATE outbox SET status=?,reserved=CASE WHEN ? THEN 0 ELSE reserved END "
             "WHERE intent=?",
@@ -306,9 +311,11 @@ class Journal:
                     self.db.execute("UPDATE outbox SET status='REVALIDATE' WHERE intent=?", (i,))
                 else:
                     unknown = True
+            self.before_trades()
             for t in trades:
                 if not self.receipt(t):
                     return
+            self.observe()
             for r in orders:
                 row = self.row(r["intent"])
                 if row["filled"] != r["filled"]:
@@ -318,7 +325,7 @@ class Journal:
                     and r["terminal_after"] <= stamp(proof.settled_through)
                     and row["reserved"]
                 ):
-                    self.finish(decode(row), "CANCELLED")
+                    self.finish(decode(row), self.venue.terminal_status(r))
             self.db.execute("UPDATE progress SET cursor=?", (proof.cursor,))
             self.block("UNKNOWN_WRITE", unknown)
             if restart:
@@ -362,6 +369,15 @@ class Journal:
             self.hook("BEFORE_ACK")
             self.venue.acknowledge(self.epoch, self.now, t["trade"])
 
+    def child_expiry(self, entry):
+        return entry.expires_at
+
+    def before_trades(self):
+        pass
+
+    def observe(self):
+        pass
+
     def receipt(self, t):
         if not self.db.in_transaction:
             raise RuntimeError("Missing engine transaction")
@@ -378,8 +394,7 @@ class Journal:
         o = decode(row)
         start = datetime.fromisoformat(t["start"])
         if (
-            o.purpose != "ENTRY"
-            or row["status"] != "ACCEPTED"
+            row["status"] != "ACCEPTED"
             or n > row["reserved"]
             or tid != trade_id(order_id(i), start)
         ):
@@ -430,6 +445,8 @@ class Journal:
                 **ids,
             )
         self.reserve(o, "FILL")
+        if o.purpose != "ENTRY":
+            return True
         child = child_id(i, tid)
         self.db.execute(
             "INSERT INTO children VALUES(?,?,?,?,?)",
@@ -451,7 +468,7 @@ class Journal:
                 trigger=o.child_trigger,
                 reserve_id=child,
                 policy=o.policy,
-                expires_at=o.expires_at,
+                expires_at=self.child_expiry(o),
             )
         )
         return True

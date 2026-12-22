@@ -31,6 +31,12 @@ class VenueStore:
         self.db = db
         self.clock = clock
 
+    def terminal_status(self, row):
+        return "CANCELLED"
+
+    def before_snapshot(self, at):
+        return at
+
     def snapshot(self, epoch, at, *, complete=True):
         with atomic(self.db):
             old = self.db.execute("SELECT epoch FROM meta").fetchone()[0]
@@ -38,8 +44,11 @@ class VenueStore:
                 raise Fenced("Stale registration")
             self.db.execute("UPDATE meta SET epoch=?", (epoch,))
             guard(self.db, epoch, at)
+            through = self.before_snapshot(at) if complete else at
             if complete:
-                self.db.execute("UPDATE orders SET sealed=1 WHERE terminal_after<=?", (stamp(at),))
+                self.db.execute(
+                    "UPDATE orders SET sealed=1 WHERE terminal_after<=?", (stamp(through),)
+                )
             orders = self.db.execute("SELECT * FROM orders ORDER BY rowid").fetchall()
             trades = self.db.execute("SELECT * FROM deliveries ORDER BY seq").fetchall()
             proof = BrokerSnapshot(
@@ -49,7 +58,7 @@ class VenueStore:
                 fenced_at=at,
                 accepted_refs=tuple(o["ref"] for o in orders),
                 observed_at=at,
-                settled_through=at,
+                settled_through=through,
                 cursor=len(trades),
                 events=(),
             )
@@ -61,6 +70,7 @@ class VenueStore:
             raise ValueError("Expired")
         with atomic(self.db):
             guard(self.db, o.owner_epoch, at)
+            self.before_accept(o, at)
             self.db.execute(
                 "INSERT INTO orders(intent,ref,body,accepted,working) VALUES(?,?,?,?,?)",
                 (
@@ -71,6 +81,14 @@ class VenueStore:
                     stamp(self.clock.lifecycle(at).working),
                 ),
             )
+
+            self.on_accept(o, at)
+
+    def before_accept(self, o, at):
+        pass
+
+    def on_accept(self, o, at):
+        pass
 
     def acknowledge_order(self, epoch, at, intent):
         with atomic(self.db):
