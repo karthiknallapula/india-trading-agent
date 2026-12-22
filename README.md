@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research, Sprint 2 acceptance review.
+Private personal-trading research project. M1 offline research. Sprint 2 accepted. Sprint 3 Step 3.1 under review.
 
 ## Safety boundary
 
@@ -412,3 +412,41 @@ the implementation and the main regression tests.
 The reference rule exercises long, short and exit paths on fictional data.
 Sprint 3 still needs to connect the activation and duplicate checks to durable
 order state, simulated fills, costs and accounting.
+
+## Sprint 3.1 execution contracts and virtual clock
+
+Run the offline contract suite with Python 3.12. The schema command writes JSON
+to stdout. Each branch in oneOf fixes the envelope kind and payload type.
+
+```sh
+uv run --locked pytest -q tests/test_simulation.py
+uv run --locked python -m trading.simulation.events
+```
+
+| Component | Responsibility |
+|---|---|
+| trading/execution/contracts.py | Shared async port protocol, typed intents, responses and owner-epoch lookup evidence |
+| trading/simulation/run.py | One-strategy RunSpec, projected research identity and typed logical keys |
+| trading/simulation/provenance.py | Local Git head, index, work fingerprint and lock evidence. A staged-tree mapping requires independently verified commit and tree IDs. |
+| trading/simulation/clock.py | Decision schedule, lifecycle instants, breaks, deadlines, full-bar fence and monotone virtual queue |
+| trading/simulation/batch.py | Frozen screen and strategy state. Live halt and reserve callbacks run serially in rank order. |
+| trading/simulation/events.py | Version 2 canonical JSONL, strict reader, 14 record kinds and scoped incidents |
+
+Work order is UTC time, pass, phase, substep, priority, source rank, stable
+source key, instrument, cause and occurrence. Same-time responses enter phase 2
+of the next pass. A bounded pass guard aborts a non-progressing schedule.
+Use the published fact identity for external data. Recovery-only events use
+their own counter. Never derive IDs from file row order or local timestamps.
+
+The case vectors in tests/golden/clock.jsonl and policy.jsonl are expected
+contract results. contracts.jsonl is a small independently encoded wire
+fixture with synthetic links. Keep LF endings. Review expected bytes before
+changing them. Test both platforms with the same committed fixture files.
+For golden updates, distinguish observed economic changes from audit-only
+changes. An interrupted entry cannot be sent again on recovery.
+
+There is no venue adapter, SQLite dispatcher, risk implementation or order
+submission in this step. A validated message is not evidence that a venue
+registered a fence. Step 3.2 must enforce this in durable transactions.
+Profile digests stand for frozen external configuration. Later steps must
+validate the actual profile contents before any financial simulation.

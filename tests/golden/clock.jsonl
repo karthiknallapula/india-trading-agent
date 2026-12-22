@@ -1,0 +1,8 @@
+{"case":"S3-01","delta_us":-1,"eligible":false}
+{"case":"S3-01","delta_us":0,"eligible":true}
+{"case":"S3-01","delta_us":1,"eligible":true}
+{"case":"S3-09","delay_us":0,"first_minute":11}
+{"case":"S3-09","delay_us":1000000,"first_minute":12}
+{"case":"S3-14","deadlines":[83,88,96]}
+{"case":"S3-24","entry":false,"first_minute":60}
+{"ack":"PENDING","case":"S3-28","working":"VERIFIED"}

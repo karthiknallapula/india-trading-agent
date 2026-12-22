@@ -1,0 +1,7 @@
+{"case":"S3-04","same":true}
+{"case":"S3-06","event_count":5}
+{"case":"S3-19","result":"SCAN_SKIPPED_CAPACITY"}
+{"case":"S3-20","outcome":"HOLD_UNKNOWN"}
+{"band":"fa16a594a4be490faee85be43b9e5f411cd6f63a4829e3ba70c42616132e65e3","case":"S3-22"}
+{"case":"S3-23","results":["AUTHORIZED","INSUFFICIENT_MARGIN"]}
+{"case":"S3-25","recovery_only":false,"release":"CLEAR","scope":"RUN"}
