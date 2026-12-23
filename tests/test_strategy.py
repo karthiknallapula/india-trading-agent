@@ -56,7 +56,14 @@ def report(path, seconds=182, specs=(S,), **kwargs):
         path,
         "extended-7",
         T + timedelta(seconds=seconds),
-        ScanConfig(capacity=2, specs=specs),
+        ScanConfig(
+            version="screen-v1",
+            min_volume=1,
+            min_turnover=Decimal(0),
+            min_range_fraction=Decimal(0),
+            capacity=2,
+            specs=specs,
+        ),
         **kwargs,
     )
 

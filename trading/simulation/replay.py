@@ -143,7 +143,14 @@ def paired(feed, commit, *, case="base", fees="A"):
     strategy = StrategyVersion(
         name="paired-rsi", version="v1", source_commit=commit, features=(RSI,), ttl_seconds=10
     )
-    screen = ScanConfig(capacity=2, specs=(RSI, ATR))
+    screen = ScanConfig(
+        version="screen-v1",
+        min_volume=1,
+        min_turnover=D(0),
+        min_range_fraction=D(0),
+        capacity=2,
+        specs=(RSI, ATR),
+    )
     settings = dict(
         scope="synthetic:m1",
         strategy=strategy,

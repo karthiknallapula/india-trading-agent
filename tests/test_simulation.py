@@ -1,6 +1,7 @@
 import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,14 @@ def config(commit="a"):
         strategy=StrategyVersion(
             name="fixture", version="v1", source_commit=commit * 40, features=(S,), ttl_seconds=10
         ),
-        screen=ScanConfig(capacity=2, specs=(S,)),
+        screen=ScanConfig(
+            version="screen-v1",
+            min_volume=1,
+            min_turnover=Decimal(0),
+            min_range_fraction=Decimal(0),
+            capacity=2,
+            specs=(S,),
+        ),
         clock=Clock(),
         initial_cash="250",
         seed=42,

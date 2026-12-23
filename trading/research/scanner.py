@@ -19,10 +19,18 @@ from .snapshot import FeatureSnapshot, FeatureSpec, build_snapshot
 class ScanConfig(Model):
     capacity: PositiveCount
     specs: tuple[FeatureSpec, ...]
-    min_volume: PositiveCount = 1
-    min_turnover: Decimal = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
-    min_range_fraction: Decimal = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
-    version: Identifier = "screen-v1"
+    min_volume: PositiveCount
+    min_turnover: Decimal = Field(ge=0, allow_inf_nan=False)
+    min_range_fraction: Decimal = Field(ge=0, allow_inf_nan=False)
+    version: Identifier
+
+    @property
+    def config_hash(self) -> str:
+        return logical_key(
+            "scan-config-v1",
+            self.model_dump(exclude={"specs"}),
+            sorted(self.specs, key=lambda spec: spec.key),
+        )
 
     @model_validator(mode="after")
     def check(self):
@@ -61,7 +69,41 @@ class ScanRow(Model):
         return ()
 
 
+class TurnoverTie(Model):
+    turnover: Decimal
+    first_rank: PositiveCount
+    members: tuple[Identifier, ...]
+    selected: tuple[Identifier, ...]
+    reserved: tuple[Identifier, ...]
+    omitted: tuple[Identifier, ...]
+    split_by_capacity: bool
+
+
+def _ties(rows):
+    groups = defaultdict(list)
+    for row in sorted((r for r in rows if r.rank is not None), key=lambda r: r.rank):
+        if row.metrics is None:
+            raise ValueError("Ranked row lacks metrics")
+        groups[row.metrics.turnover].append(row)
+    for turnover, group in groups.items():
+        if len(group) < 2:
+            continue
+        selected = tuple(r.instrument_id for r in group if r.watched and not r.monitor_only)
+        omitted = tuple(r.instrument_id for r in group if not r.watched)
+        yield TurnoverTie(
+            turnover=turnover,
+            first_rank=group[0].rank,
+            members=tuple(r.instrument_id for r in group),
+            selected=selected,
+            reserved=tuple(r.instrument_id for r in group if r.monitor_only),
+            omitted=omitted,
+            split_by_capacity=bool(selected and omitted),
+        )
+
+
 class ScanReport(Model):
+    config_hash: Sha256
+    tie_groups: tuple[TurnoverTie, ...]
     config: ScanConfig
     manifest_hash: Sha256
     screen_key: Sha256
@@ -72,6 +114,36 @@ class ScanReport(Model):
     pending: tuple[Identifier, ...]
     watchlist: tuple[Identifier, ...]
     rows: tuple[ScanRow, ...]
+
+    @model_validator(mode="after")
+    def verify_evidence(self):
+        if self.config_hash != self.config.config_hash:
+            raise ValueError("Scanner configuration hash mismatch")
+        metrics = {r.instrument_id: r.metrics for r in self.rows if r.rank is not None}
+        if any(m is None for m in metrics.values()):
+            raise ValueError("Ranked row lacks metrics")
+        ranked = _rank(metrics)
+        ranks = {key: i for i, key in enumerate(ranked, 1)}
+        reserved = self.held + tuple(sorted(set(self.pending) - set(self.held)))
+        expected = (reserved + tuple(k for k in ranked if k not in reserved))[
+            : self.config.capacity
+        ]
+        if (
+            len({r.instrument_id for r in self.rows}) != len(self.rows)
+            or len(reserved) > self.config.capacity
+            or not set(reserved).issubset(r.instrument_id for r in self.rows)
+            or self.watchlist != expected
+            or any(
+                r.rank != ranks.get(r.instrument_id)
+                or r.watched != (r.instrument_id in expected)
+                or r.monitor_only != (r.instrument_id in reserved)
+                for r in self.rows
+            )
+        ):
+            raise ValueError("Rank or watchlist mismatch")
+        if self.tie_groups != tuple(_ties(self.rows)):
+            raise ValueError("Turnover tie evidence mismatch")
+        return self
 
     @property
     def coverage(self) -> dict[str, int]:
@@ -311,6 +383,8 @@ def scan(
         ],
     )
     return ScanReport(
+        config_hash=config.config_hash,
+        tie_groups=tuple(_ties(rows)),
         screen_key=screen_key,
         config=config,
         manifest_hash=digest,

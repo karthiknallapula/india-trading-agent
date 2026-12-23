@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 accepted. Sprint 4.1 numerical verification ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 accepted. Sprint 4.1 accepted. Sprint 4.2 scanner evidence ready for review.
 
 ## Safety boundary
 
@@ -217,7 +217,9 @@ fixture day has no previous calendar record and produces no ranked instruments.
 
 ```python
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
+
 from trading.research.scanner import ScanConfig, scan
 from trading.research.snapshot import FeatureSpec
 
@@ -225,9 +227,16 @@ report = scan(
     Path("data/synthetic-nse-v1/extended-v1-seed-42"),
     "extended-6",
     datetime.fromisoformat("2026-01-06T09:30:02+05:30"),
-    ScanConfig(capacity=2, specs=(FeatureSpec(minutes=5, name="sma", period=3),)),
+    ScanConfig(
+        version="screen-v1",
+        capacity=2,
+        min_volume=1,
+        min_turnover=Decimal(0),
+        min_range_fraction=Decimal(0),
+        specs=(FeatureSpec(minutes=5, name="sma", period=3),),
+    ),
 )
-print(report.watchlist, report.coverage)
+print(report.config_hash, report.tie_groups, report.watchlist, report.coverage)
 for row in report.rows:
     print(row.instrument_id, row.candidates, row.reasons)
 ```
@@ -235,8 +244,9 @@ for row in report.rows:
 The screen uses complete prior-session minutes known by session open.
 Ranking uses descending sum of minute close times volume, a turnover proxy,
 then ascending instrument ID. The range proxy is prior high minus low divided
-by final close. Minimum volume defaults to one share, minimum turnover and
-range fraction to zero. These are fixture defaults. Eligibility is checked
+by final close. Each scenario must set its version and all three inclusive
+minimums. The synthetic examples use one share and zero for both turnover
+and range fraction. These values have no financial calibration. Eligibility is checked
 by direction at open and decision time for synthetic EQ stocks.
 
 Pass held and pending IDs as tuples. They reserve unique slots first and
@@ -256,6 +266,7 @@ plugin revision when running experiments. The example assumes a flat position.
 ```python
 import subprocess
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from trading.research.scanner import ScanConfig, scan
@@ -268,7 +279,14 @@ report = scan(
     Path("data/synthetic-nse-v1/extended-v1-seed-42"),
     "extended-7",
     at,
-    ScanConfig(capacity=2, specs=specs),
+    ScanConfig(
+        version="screen-v1",
+        capacity=2,
+        min_volume=1,
+        min_turnover=Decimal(0),
+        min_range_fraction=Decimal(0),
+        specs=specs,
+    ),
 )
 registry = StrategyRegistry()
 registry.register(
@@ -657,3 +675,27 @@ otherwise. This leaves four digits of margin for intermediate rounding at
 for arbitrary series. Aggregate fields and missing-value reasons must match
 exactly. Separate gap tests check SMA recovery after n good bars and volume
 ratio after n+1, while EMA, ATR, RSI and VWAP remain unavailable in the segment.
+
+## Sprint 4.2 — Scanner ranking evidence (R10)
+
+Every ScanConfig now requires version, capacity, feature specifications and
+three minimums. Update older callers explicitly as in the examples above.
+Regenerate older reports from their input fixtures before loading them with
+this schema. The synthetic scenarios retain their previous threshold values.
+
+The report's config_hash identifies only the configuration. It uses the
+scan-config-v1 domain, canonical decimal values and feature specifications
+sorted by key. The separate screen_key also binds the visible research inputs
+and reservations. The existing ranking and decision rules are unchanged.
+
+Each tie_groups entry lists all equal-turnover ranked members in ascending
+instrument ID order, the turnover, first rank and three subsets. Selected
+instruments receive a research slot, reserved instruments are monitor-only
+and omitted instruments have no slot. A group is split_by_capacity only
+when at least one non-reserved member receives a slot and another misses
+out. Selection says nothing about snapshot readiness. ID ordering can favour
+lower IDs when slots are scarce. The report exposes this effect.
+
+Deserialization checks the configuration hash, rank ordering, watchlist and
+tie groups against the supplied data. Replaying the source remains necessary
+to verify the reported metrics.

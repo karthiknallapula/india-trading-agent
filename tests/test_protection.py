@@ -284,6 +284,10 @@ def test_batch_from_real_scanner(tmp_path):
     run = run.model_copy(
         update={
             "screen": ScanConfig(
+                version="screen-v1",
+                min_volume=1,
+                min_turnover=D(0),
+                min_range_fraction=D(0),
                 capacity=2,
                 specs=(
                     *run.screen.specs,

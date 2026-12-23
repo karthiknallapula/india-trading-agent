@@ -1,10 +1,11 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from trading.data.storage import publish_dataset
-from trading.data.synthetic import generate_synthetic
+from trading.data.synthetic import generate_session, generate_synthetic
 from trading.domain.reference import Direction
 from trading.research import scanner
 from trading.research.scanner import Metrics, ScanConfig, ScanReport, scan
@@ -20,11 +21,17 @@ def path(tmp_path_factory):
 
 
 def run(path, day=6, seconds=902, capacity=2, held=(), pending=(), **filters):
+    thresholds = dict(
+        version="screen-v1",
+        min_volume=1,
+        min_turnover=Decimal(0),
+        min_range_fraction=Decimal(0),
+    )
     return scan(
         path,
         f"extended-{day}",
         datetime(2026, 1, day, 3, 45, tzinfo=UTC) + timedelta(seconds=seconds),
-        ScanConfig(capacity=capacity, specs=SPECS, **filters),
+        ScanConfig(capacity=capacity, specs=SPECS, **(thresholds | filters)),
         held=held,
         pending=pending,
     )
@@ -76,7 +83,14 @@ def test_incomplete_prior(tmp_path):
         path,
         "fixture-6",
         datetime(2026, 1, 6, 4, 32, tzinfo=UTC),
-        ScanConfig(capacity=2, specs=SPECS),
+        ScanConfig(
+            version="screen-v1",
+            min_volume=1,
+            min_turnover=Decimal(0),
+            min_range_fraction=Decimal(0),
+            capacity=2,
+            specs=SPECS,
+        ),
     )
     assert not r.watchlist and all("PRIOR_GAP" in row.reasons for row in r.rows)
 
@@ -104,3 +118,99 @@ def test_ties_and_bad_config(path):
         run(path, capacity=0)
     with pytest.raises(ValueError):
         run(path, seconds=3000)
+
+
+def test_config_identity_and_required_inputs():
+    fields = dict(
+        capacity=2,
+        version="screen-v1",
+        min_volume=1,
+        min_turnover=Decimal("0.00"),
+        min_range_fraction=Decimal("0.005"),
+        specs=(*SPECS, FeatureSpec(minutes=1, name="atr", period=2, required=False)),
+    )
+    original = ScanConfig(**fields)
+    for key in ("version", "min_volume", "min_turnover", "min_range_fraction"):
+        with pytest.raises(ValueError, match=key):
+            ScanConfig(**{k: v for k, v in fields.items() if k != key})
+    equivalent = dict(
+        specs=fields["specs"][::-1],
+        min_turnover=Decimal("-0"),
+        min_range_fraction=Decimal("0.005000"),
+    )
+    assert ScanConfig(**(fields | equivalent)).config_hash == original.config_hash
+    for change in (
+        dict(capacity=3),
+        dict(version="screen-v2"),
+        dict(min_volume=2),
+        dict(min_turnover=Decimal("1e-12")),
+        dict(min_range_fraction=Decimal("0.0051")),
+        dict(specs=SPECS),
+        dict(specs=(SPECS[0], fields["specs"][1].model_copy(update={"required": True}))),
+    ):
+        assert ScanConfig(**(fields | change)).config_hash != original.config_hash
+
+
+def test_turnover_tie_at_capacity(tmp_path):
+    data = generate_session()
+
+    # Different prices and volumes produce exactly the same prior turnover.
+    def prior(c):
+        if c.context.session_id != "paired-5":
+            return c
+        price = Decimal(100 if c.instrument_id == A else 150)
+        return c.model_copy(
+            update=dict(
+                open=price,
+                high=price + 1,
+                low=price - 1,
+                close=price,
+                volume=150 if c.instrument_id == A else 100,
+            )
+        )
+
+    feed = publish_dataset(tmp_path, replace(data, candles=tuple(map(prior, data.candles))))
+    fields = dict(
+        capacity=1,
+        version="screen-v1",
+        min_volume=800,
+        min_turnover=Decimal(120000),
+        min_range_fraction=Decimal(0),
+        specs=SPECS,
+    )
+
+    def inspect(held=(), pending=(), **change):
+        return scan(
+            feed,
+            "paired-6",
+            datetime(2026, 1, 6, 4, 1, tzinfo=UTC),
+            ScanConfig(**(fields | change)),
+            held=held,
+            pending=pending,
+        )
+
+    result = inspect()
+    assert result.watchlist == (A,)
+    (tie,) = result.tie_groups
+    assert tie.members == (A, B) and tie.turnover == 120000 and tie.first_rank == 1
+    assert tie.selected == (A,) and tie.omitted == (B,) and tie.split_by_capacity
+    assert result.config_hash == result.config.config_hash
+    assert ScanReport.model_validate_json(result.model_dump_json()) == result
+    for change in (
+        dict(config_hash="0" * 64),
+        dict(tie_groups=()),
+        dict(watchlist=(B,)),
+        dict(rows=tuple(r.model_copy(update={"rank": 3 - r.rank}) for r in result.rows)),
+    ):
+        with pytest.raises(ValueError, match="mismatch"):
+            ScanReport.model_validate(result.model_dump() | change)
+    for reserved in (dict(held=(B,)), dict(pending=(B,))):
+        report = inspect(**reserved)
+        assert report.config_hash == result.config_hash and report.screen_key != result.screen_key
+        (group,) = report.tie_groups
+        assert group.reserved == (B,) and group.omitted == (A,)
+        assert not group.selected and not group.split_by_capacity
+    (full,) = inspect(capacity=2).tie_groups
+    assert full.selected == (A, B) and not full.omitted and not full.split_by_capacity
+    assert not inspect(min_volume=801).tie_groups
+    assert not inspect(min_turnover=Decimal("120000.01")).watchlist

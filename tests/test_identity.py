@@ -39,7 +39,14 @@ def test_exact_encoding():
 def test_single_entry_per_window_and_scope(tmp_path):
     path = publish_dataset(tmp_path, generate_synthetic(extended=True))
     specs = (FeatureSpec(minutes=5, name="rsi", period=1),)
-    config = ScanConfig(capacity=2, specs=specs)
+    config = ScanConfig(
+        version="screen-v1",
+        min_volume=1,
+        min_turnover=Decimal(0),
+        min_range_fraction=Decimal(0),
+        capacity=2,
+        specs=specs,
+    )
     registry = StrategyRegistry()
     registry.register(
         StrategyVersion(

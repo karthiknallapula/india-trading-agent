@@ -42,7 +42,14 @@ def path(tmp_path_factory):
 def replay(path, seconds, *, day=7, joined=False, position=None, pending=(), five_only=False):
     at = OPEN.replace(day=day) + timedelta(seconds=seconds)
     specs = (ONE, FIVE) if joined else (ONE,)
-    config = ScanConfig(capacity=2, specs=(FIVE,) if five_only else specs + EXTRA)
+    config = ScanConfig(
+        version="screen-v1",
+        min_volume=1,
+        min_turnover=Decimal(0),
+        min_range_fraction=Decimal(0),
+        capacity=2,
+        specs=(FIVE,) if five_only else specs + EXTRA,
+    )
     report = scan(
         path, f"extended-{day}", at, config, held=(A,) if position else (), pending=pending
     )
