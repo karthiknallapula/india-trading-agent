@@ -1,0 +1,31 @@
+[
+  {
+    "config": "0f33eea84d617120109f846b46a652032effeb2ee25a0d43ae1d91a501762445",
+    "decision": "317b59133cc442f6c451b3114c89fa04b4ed0a83985da325b53742c2a3084865",
+    "minutes": "e94ce8098fc9eb3433eb75fbef49d2cf735e54f533ed94a0c2c27dac2509b2bf",
+    "partitions": [
+      "normalized/interval_sec=60/trade_date=2026-01-05/part-000.parquet",
+      "normalized/interval_sec=60/trade_date=2026-01-06/part-000.parquet",
+      "normalized/interval_sec=60/trade_date=2026-01-07/part-000.parquet",
+      "raw/generator.json",
+      "reference/reference.json"
+    ],
+    "screen": "827a713e3049e724c7f32fe4a6bb994cb30fc0c627c8cb49217b8cb66d0d56d2",
+    "signal": "152630a0f7958d9e69907699470a941eda6d361e90d064c208c1cc09b878bcb3",
+    "snapshot": "8bf9ea874b7bb87e3ac7322c41997d058518f8dd7aae5f94c72f08099e4ca673"
+  },
+  {
+    "config": "0f33eea84d617120109f846b46a652032effeb2ee25a0d43ae1d91a501762445",
+    "decision": "155c300883619862d5121a557509e407615e81aa3d42fe29b177ceeff24ed7e5",
+    "minutes": "a564094f1bef7953d5bdaa04e58a9bd6c6c75280437bea69217829cb700bedcd",
+    "partitions": [
+      "normalized/interval_sec=60/trade_date=2026-01-05/part-000.parquet",
+      "normalized/interval_sec=60/trade_date=2026-01-06/part-000.parquet",
+      "raw/generator.json",
+      "reference/reference.json"
+    ],
+    "screen": "68e808947b936974ea12a4882d704ec606471ca67546dcc61d2d495ecfce1a7e",
+    "signal": "a74b27ad13b0e9586be614d289f240891070d112e2959244def1d8319ff723de",
+    "snapshot": "7901fe8421f1863fe1dde798e47523bc40c6c5f27c51b3ea8a2f5646f5fe6ad2"
+  }
+]

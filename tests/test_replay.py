@@ -4,7 +4,9 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import timedelta
+from decimal import ROUND_DOWN, localcontext
 from decimal import Decimal as D
+from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 
@@ -30,7 +32,16 @@ def feed(tmp_path_factory):
 @pytest.mark.parametrize(
     "expected", [json.loads(line) for line in (GOLD / "session.jsonl").read_text().splitlines()]
 )
-def test_frozen_session(tmp_path, feed, expected):
+@pytest.mark.parametrize("low_precision", [False, True])
+def test_frozen_session(tmp_path, feed, expected, low_precision):
+    with localcontext() as ctx:
+        if low_precision:
+            ctx.prec = 5
+            ctx.rounding = ROUND_DOWN
+        check_frozen_session(tmp_path, feed, expected)
+
+
+def check_frozen_session(tmp_path, feed, expected):
     case = expected["case"]
     s = Session(tmp_path / case, feed, paired(feed, COMMIT, case=case))
     try:
@@ -43,7 +54,7 @@ def test_frozen_session(tmp_path, feed, expected):
         b = report["balance"]
         assert b["realized"] == D(expected["realized"])
         assert b["fees"] == D("18.03" if case == "lock" else "23.96")
-        assert b["equity"] == 10000 - b["fees"] and b["pending"] == 0
+        assert Fraction(b["equity"]) == 10000 - Fraction(b["fees"]) and b["pending"] == 0
         assert b["restricted"] == b["collateral"] == (400 if case == "lock" else 0)
         assert report["slots"] == 48 and not report["issues"]
         assert parse_line(log.splitlines(True)[-1]).payload.unresolved == (

@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 accepted. Sprint 4.1 accepted. Sprint 4.2 accepted. Sprint 4.3 lifecycle fixtures ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.3 accepted. Step 4.4 reproducibility checks ready for review.
 
 ## Safety boundary
 
@@ -730,3 +730,28 @@ inferred. Held IDs still reserve monitoring slots. The paired execution demo
 rejects lifecycle input. Late corporate-action corrections, adjusted return
 series, real exchange reference history and position conversion are outside
 this synthetic check. FR-32 also requires separate research and cost evidence.
+
+## Sprint 4.4 — Reproducibility (R16)
+
+Run `uv run --locked pytest -q tests/test_portability.py tests/test_replay.py`.
+Six fresh Python processes each publish the extended and paired fixtures.
+The baseline uses hash seed 0, UTC and precision 28. Separate runs change the
+seed to 12345, the zone to Asia/Kolkata, precision to 5 with ROUND_DOWN,
+or the mocked wall clock. The final run combines the changes.
+
+Each process checks exact Decimal prices and compares a real DuckDB query
+with the frozen feed. The connection starts in the requested time zone
+before storage pins UTC. Both platforms use explicit timezone-aware inputs.
+Where time.tzset is available the probe also verifies the process UTC offset.
+Windows runs leave the machine time zone unchanged.
+
+The shared tests/golden/portability.json records logical keys and partition
+paths for both fixtures in that order. Manifest digests and artifact-dependent
+snapshot and candidate IDs are compared within a platform. A new Parquet
+layout can change those IDs while preserving the logical evidence.
+
+Final reconciliation uses the same isolated 80-digit arithmetic context as
+the ledger and rejects inexact operations. All three replay cases must match
+the existing economic log and report fingerprints under both normal and low
+precision. The independent equity check uses fractions. The clock check
+covers direct reads in project code and does not audit third-party libraries.

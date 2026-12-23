@@ -5,12 +5,14 @@ from datetime import timedelta
 from decimal import Decimal as D
 from hashlib import sha256
 
+from .accounting import exact
 from .events import Fill, Final, Posting, canonical, parse_line
 from .matching import short_stress
 from .run import h
 from .stores import stamp
 
 
+@exact
 def verify(session, b):
     j = session.j
     inventory = {s: [] for s in session.symbols}
