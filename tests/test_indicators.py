@@ -9,14 +9,14 @@ from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from trading.data.storage import publish_dataset
 from trading.data.synthetic import generate_synthetic
 from trading.domain.reference import Direction, SegmentKind, SessionSegment
 from trading.research.aggregation import Bar, Window, _windows, aggregate_as_of
-from trading.research.indicators import GAP, WARMUP, indicators
+from trading.research.indicators import GAP, WARMUP, Reading, indicators
 from trading.research.snapshot import Feature, FeatureSpec
 from trading.research.strategy import rsi_fixture
 
@@ -47,6 +47,12 @@ def series(prices, volumes):
     return tuple(windows)
 
 
+def assert_rational(actual, expected):
+    """Bound Decimal roundoff using exact arithmetic, even below one."""
+    error = abs(Fraction(actual) - expected)
+    assert error <= max(1, abs(expected)) * Fraction(1, 10**30), (actual, expected)
+
+
 def test_hand_calculated():
     rows = series([10, 12, 14, 12, 16], [10, 20, 30, 40, 50])
     with localcontext() as ctx:
@@ -60,9 +66,9 @@ def test_hand_calculated():
     assert d.volume_ratio.value == 2 and d.vwap_proxy.value == D("12.4")
     # True ranges 2,3,3,3,5. Wilder means at the fifth bar are 95/27,
     # 20/9 and 4/9 for ATR, gains and losses respectively.
-    assert abs(e.atr.value * 27 - 95) < D("1e-24")
-    assert abs(d.rsi.value * 3 - 200) < D("1e-24")
-    assert abs(e.rsi.value * 6 - 500) < D("1e-24")
+    assert_rational(e.atr.value, Fraction(95, 27))
+    assert_rational(d.rsi.value, Fraction(200, 3))
+    assert_rational(e.rsi.value, Fraction(500, 6))
     assert indicators(rows, 3) == (a, b, c, d, e)
 
 
@@ -190,8 +196,7 @@ def test_fraction_oracle(points, n):
         volume_ratio=Fraction(volumes[-1] * n, sum(volumes[-1 - n : -1])),
     )
     for name, exact in expected.items():
-        actual = Fraction(getattr(result, name).value)
-        assert abs(actual - exact) <= max(1, abs(exact)) * Fraction(1, 10**30), name
+        assert_rational(getattr(result, name).value, exact)
 
 
 @settings(max_examples=32, derandomize=True, deadline=None)
@@ -228,3 +233,124 @@ def test_aggregation_oracle(prices, hole):
     assert partial[hole // 5].missing == (rows[hole].start_at,)
     assert partial[hole // 5].bar is None
     assert partial[1 - hole // 5] == complete[1 - hole // 5]
+
+
+def check_prefix(result, groups, n):
+    # Derive expectations directly from input minutes, independent of the aggregate bars.
+    closes = [Fraction(group[-1].close) for group in groups]
+    volumes = [sum(c.volume for c in group) for group in groups]
+    ranges = []
+    weighted = Fraction()
+    for i, group in enumerate(groups):
+        extremes = [Fraction(x) for c in group for x in (c.high, c.low)]
+        if i:
+            extremes.append(closes[i - 1])
+        ranges.append(max(extremes) - min(extremes))
+        for c in group:
+            weighted += sum(map(Fraction, (c.high, c.low, c.close))) * c.volume / 3
+    if sum(volumes):
+        assert_rational(result.vwap_proxy.value, weighted / sum(volumes))
+    else:
+        assert result.vwap_proxy == Reading(reason="ZERO_VOLUME")
+    if len(groups) < n:
+        assert result.sma == result.ema == result.atr == WARMUP
+    else:
+        assert_rational(result.sma.value, sum(closes[-n:]) / n)
+        assert_rational(result.ema.value, smoothed(closes, n, Fraction(2, n + 1)))
+        assert_rational(result.atr.value, smoothed(ranges, n, Fraction(1, n)))
+    if len(groups) <= n:
+        assert result.rsi == result.volume_ratio == WARMUP
+        return
+    baseline = sum(volumes[-n - 1 : -1])
+    if baseline:
+        assert_rational(result.volume_ratio.value, Fraction(n * volumes[-1], baseline))
+    else:
+        assert result.volume_ratio == Reading(reason="ZERO_BASELINE")
+    moves = [b - a for a, b in pairwise(closes)]
+    # RSI = 50 * (1 + smoothed signed change / smoothed absolute change).
+    movement = smoothed(list(map(abs, moves)), n, Fraction(1, n))
+    signed = smoothed(moves, n, Fraction(1, n))
+    assert_rational(result.rsi.value, 50 * (1 + signed / movement) if movement else 50)
+
+
+@pytest.mark.parametrize("width", [1, 5, 15, 30])
+@settings(max_examples=24, derandomize=True, deadline=None)
+@given(
+    n=st.integers(1, 7),
+    levels=st.lists(st.integers(100, 10**9), min_size=8, max_size=8),
+    zero_bars=st.integers(0, 8),
+    seed=st.integers(0, 10**6),
+)
+@example(n=3, levels=[100] * 8, zero_bars=3, seed=0)
+@example(n=1, levels=[100, 10**9] * 4, zero_bars=8, seed=1)
+def test_multiframe_prefix_oracle(width, n, levels, zero_bars, seed):
+    template = generate_synthetic().candles[0]
+    minutes = []
+    for i in range(width * len(levels)):
+        start = template.start_at + timedelta(minutes=i)
+        end = start + timedelta(minutes=1)
+        ticks = levels[i // width] + (i % width) * 3
+        minutes.append(
+            template.model_copy(
+                update=dict(
+                    start_at=start,
+                    end_at=end,
+                    available_at=end,
+                    open=D(ticks - 1) / 100,
+                    high=D(ticks + 7) / 100,
+                    low=D(ticks - 2) / 100,
+                    close=D(ticks) / 100,
+                    volume=0 if i < zero_bars * width else 1 + (seed + i * 17) % 100003,
+                )
+            )
+        )
+    session = SimpleNamespace(
+        session_id=template.context.session_id,
+        segments=(
+            SessionSegment(
+                kind=SegmentKind.CONTINUOUS, open_at=template.start_at, close_at=minutes[-1].end_at
+            ),
+        ),
+    )
+    windows = _windows(
+        session,
+        template.instrument_id,
+        minutes[-1].end_at,
+        width,
+        {c.start_at: c for c in reversed(minutes)},
+    )
+    groups = [minutes[i : i + width] for i in range(0, len(minutes), width)]
+    with localcontext() as ctx:
+        ctx.prec = 5
+        results = indicators(windows, n)
+    for i, (group, result) in enumerate(zip(groups, results, strict=True)):
+        assert result.window.bar == Bar(
+            group[0].open,
+            max(c.high for c in group),
+            min(c.low for c in group),
+            group[-1].close,
+            sum(c.volume for c in group),
+            group[-1].end_at,
+            tuple(group),
+        )
+        check_prefix(result, groups[: i + 1], n)
+
+
+@settings(max_examples=32, derandomize=True, deadline=None)
+@given(n=st.integers(1, 14), offset=st.integers(0, 5))
+def test_gap_recovery_boundaries(n, offset):
+    hole = n + 1 + offset
+    size = hole + n + 2
+    rows = list(series(range(2, size + 2), [1] * size))
+    rows[hole] = replace(rows[hole], bar=None, missing=(rows[hole].start_at,))
+    after = indicators(tuple(rows), n)[hole:]
+    for i, result in enumerate(after):
+        assert result.ema == result.atr == result.rsi == result.vwap_proxy == GAP
+        if i < n:
+            assert result.sma == GAP
+        else:
+            assert_rational(result.sma.value, Fraction(2 + hole + i) - Fraction(n - 1, 2))
+        if i <= n:
+            assert result.volume_ratio == GAP
+        else:
+            assert result.volume_ratio == Reading(D(1))

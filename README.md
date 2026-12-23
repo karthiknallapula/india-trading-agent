@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprint 2 accepted. Sprint 3 integration ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 accepted. Sprint 4.1 numerical verification ready for review.
 
 ## Safety boundary
 
@@ -638,3 +638,22 @@ after a completed decision pass and compares continuation with reconciliation
 at the same instant. An interrupted pass is refused by this driver. Lower-level
 journal crash points are exercised separately. This bounded simulator provides
 no live execution, news feed, return forecast or evidence of profitability.
+
+## Sprint 4.1 — R06 numerical verification
+
+Karthik accepted Sprint 3 on 23 December 2026 after the schedule reconciliation
+fix at c69b4b1. The simulator remains offline.
+
+Run `uv run --locked pytest -q tests/test_indicators.py --hypothesis-show-statistics`.
+The generated tests check all six readings at each of eight completed bars for
+1, 5, 15 and 30 minute intervals. They derive expectations from synthetic source
+minutes using exact fractions, closed-form smoothing weights and the ratio of
+signed to absolute movement for RSI. Asymmetric ranges distinguish typical price
+from close. The tests run the indicator engine under a caller precision of five.
+
+The error bound is 1e-30 absolute for magnitudes below one and 1e-30 relative
+otherwise. This leaves four digits of margin for intermediate rounding at
+34-digit precision on these bounded examples. It provides no general error bound
+for arbitrary series. Aggregate fields and missing-value reasons must match
+exactly. Separate gap tests check SMA recovery after n good bars and volume
+ratio after n+1, while EMA, ATR, RSI and VWAP remain unavailable in the segment.
