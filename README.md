@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.5 accepted. Step 4.6 strategy checks ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.6 accepted. Step 4.7 performance baseline ready for review.
 
 ## Safety boundary
 
@@ -801,3 +801,64 @@ rule only needs the feature type for static analysis.
 Only register reviewed deterministic callables. These tests do not enforce
 purity of arbitrary Python callbacks, isolate process state or authenticate
 the source commit supplied by the caller. No sandbox is provided.
+
+## Sprint 4.7 — Offline performance baseline (R15)
+
+From a locked checkout run the following with a fresh output filename.
+
+```sh
+uv run --locked python -m benchmarks.offline --warmups 1 --repeats 7 --output runs/r15.json
+```
+
+[Raw Linux baseline](benchmarks/baseline-linux.json), 24 December 2026.
+The host exposed an AMD EPYC 9V74 CPU, Linux x86-64, Python 3.12.16 and
+uv 0.13.15. One process used seed 42, a fresh temporary directory per pass
+and a monotonic timer. The first pass was excluded. OS caches were left in
+place. The JSON records samples in nanoseconds, environment details, source
+and lock fingerprints and the fixed strategy revision. The stages overlap
+in work and must not be summed.
+
+| Workload | Median ms | Min–max ms |
+|---|---:|---:|
+| Generate 1,101 extended candle rows | 27.01 | 20.45–34.95 |
+| Validate in memory | 43.73 | 28.60–94.42 |
+| Publish with validation and readback | 216.13 | 151.86–318.85 |
+| Verify and load FrozenFeed once | 113.31 | 99.49–272.12 |
+| Query 470 known ALPHA rows from disk | 174.88 | 137.03–188.08 |
+| Same query on FrozenFeed | 0.92 | 0.72–1.23 |
+| Scan two instruments from disk | 1,010.39 | 839.44–1,241.70 |
+| Same scan on FrozenFeed | 11.23 | 9.94–22.54 |
+| Evaluate RSI strategy on both scan rows | 1.93 | 1.44–3.87 |
+| Recompute all 375 indicator prefixes | 913.28 | 852.71–1,284.54 |
+| Separate 24-minute paired replay | 709.62 | 624.77–1,002.43 |
+
+The query and scan run 602 seconds after the extended-7 open. Each pass
+checks equal rows and scan reports for the two access paths. The disk path
+revalidates inputs during reads. Its timing includes storage and query work.
+The frozen measurements exclude the one-time load. The paired simulator
+already uses FrozenFeed.
+
+| Clean ALPHA history | Four-interval aggregation, median ms | Six indicators, median ms |
+|---|---:|---:|
+| 30 minutes | 0.81 | 0.27 |
+| 120 minutes | 1.59 | 1.18 |
+| 375 minutes | 4.78 | 4.56 |
+
+Aggregation uses 1, 5, 15 and 30 minutes. Indicators use period 14 on
+one-minute bars. Recomputing from the start after each close processes
+70,500 bar steps versus 375 for one pass. Every terminal reading must match
+the corresponding one-pass reading. This clean session does not test an
+incremental algorithm against late revisions.
+
+Replay timing includes setup from a verified feed, SQLite writes, settlement,
+reconciliation, journal collection and close. It excludes input publication
+and fingerprint comparison. The 48 instrument-minutes, 200 economic events
+and four fills matched the base golden evidence. Median rates were 67.64
+instrument-minutes/s and 281.84 events/s. Process peak RSS was 205.82 MiB
+including imports, native libraries and warm-up. RSS is null on platforms
+without a supported resource measurement.
+
+These numbers describe two synthetic instruments. No latency threshold or
+full-market capacity follows from them. Before M3, measure larger universes
+and check revision-aware incremental results against reference recomputation.
+CI verifies the workload and calculations with one pass and no speed threshold.
