@@ -6,7 +6,9 @@ from decimal import Decimal
 from pathlib import Path
 
 from trading.data.storage import FrozenFeed, load_dataset, query_as_of
+from trading.data.validation import instruments_as_of
 from trading.domain import Candle, MarketSession, SegmentKind
+from trading.domain.reference import InstrumentStatus
 
 MINUTE = timedelta(minutes=1)
 INTERVALS = (1, 5, 15, 30)
@@ -114,10 +116,8 @@ def aggregate_as_of(
         or not any(seg.kind == SegmentKind.CONTINUOUS for seg in session.segments)
     ):
         raise ValueError("Unknown or unavailable continuous session")
-    if not any(
-        i.instrument_id == instrument_id and i.known_and_effective(session.open_at, decision)
-        for i in data.instruments
-    ):
+    instrument = instruments_as_of(data.instruments, session.open_at, decision).get(instrument_id)
+    if instrument is None or instrument.status != InstrumentStatus.ACTIVE:
         raise ValueError("Unknown or unavailable instrument")
     rows = {}
     for c in query_as_of(path, decision, instrument_id, start_at=session.open_at):

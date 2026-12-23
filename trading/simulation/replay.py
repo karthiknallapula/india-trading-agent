@@ -8,6 +8,7 @@ from decimal import Decimal as D
 from pathlib import Path
 
 from trading.data.storage import FrozenFeed
+from trading.data.synthetic import SESSION
 from trading.data.validation import select_as_of
 from trading.domain.reference import Direction, SegmentKind
 from trading.research.scanner import ScanConfig, scan
@@ -62,7 +63,8 @@ class Scenario:
         Limits.model_validate(self.limits)
         Policy.model_validate(self.policy)
         if (
-            self.profiles() != (r.risk_profile, r.fee_profile, r.venue_profile)
+            feed.dataset.source.generator_version != SESSION
+            or self.profiles() != (r.risk_profile, r.fee_profile, r.venue_profile)
             or r.initial_cash != self.policy.opening
             or r.ttl_us != self.market.entry_ttl_us
             or r.reconcile_timeout_us != self.limits.reconcile_us
@@ -83,6 +85,8 @@ ATR = FeatureSpec(minutes=1, name="atr", period=3, required=False)
 
 
 def paired(feed, commit, *, case="base", fees="A"):
+    if feed.dataset.source.generator_version != SESSION:
+        raise ValueError("Expected paired session fixture")
     session = feed.dataset.sessions[-1]
     day = session.trade_date
     start = session.open_at

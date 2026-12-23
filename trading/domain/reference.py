@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
-from pydantic import StringConstraints, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from .common import (
     Identifier,
@@ -60,6 +60,8 @@ class Instrument(EffectiveReference):
     lot_size: PositiveCount
     series: Identifier
     status: InstrumentStatus
+    # Integer forward splits only. Keep legacy references byte-compatible.
+    split_factor: int | None = Field(default=None, ge=2, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def distinguish_synthetic_identity(self) -> Self:

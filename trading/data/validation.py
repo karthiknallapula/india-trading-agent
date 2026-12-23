@@ -22,6 +22,7 @@ from .synthetic import (
     EXTENDED,
     GENERATOR_VERSION,
     INTERVAL_SEC,
+    LIFECYCLE,
     SESSION,
     SOURCE_ARTIFACT_ID,
     SyntheticDataset,
@@ -77,6 +78,52 @@ def _on_tick(price: Decimal, tick: Decimal) -> bool:
     return (p * b) % (q * a) == 0
 
 
+def instruments_as_of(records, at, known_at):
+    """Resolve published, effective instrument states by stable ID, independent of file order."""
+    result = {}
+    for item in records:
+        if item.known_and_effective(at, known_at):
+            prior = result.get(item.instrument_id)
+            if prior is None or prior.effective_from < item.effective_from:
+                result[item.instrument_id] = item
+    return result
+
+
+def _instrument_history(dataset):
+    if dataset.source.generator_version != LIFECYCLE:
+        if any(i.split_factor is not None for i in dataset.instruments):
+            raise ValueError("Split requires lifecycle fixture")
+        return _unique(dataset.instruments, "instrument_id")
+    opens = {s.open_at for s in dataset.sessions if s.open_at}
+    if not opens:
+        raise ValueError("Lifecycle requires a session open")
+    history = defaultdict(list)
+    for item in dataset.instruments:
+        history[item.instrument_id].append(item)
+    for records in history.values():
+        records.sort(key=lambda i: i.effective_from)
+        for idx, item in enumerate(records):
+            if (
+                item.available_at > item.effective_from
+                or item.effective_to is not None
+                or (item.effective_from not in opens and item.effective_from > min(opens))
+                or item.status == InstrumentStatus.UNKNOWN
+            ):
+                raise ValueError("Expected published, open-aligned lifecycle state")
+            if not idx:
+                if item.status != InstrumentStatus.ACTIVE or item.split_factor is not None:
+                    raise ValueError("Expected active initial listing")
+                continue
+            prev = records[idx - 1]
+            if item.effective_from == prev.effective_from:
+                raise ValueError("Duplicate lifecycle state")
+            if prev.status != InstrumentStatus.ACTIVE:
+                raise ValueError("Delisted ID cannot be reused")
+            if item.split_factor is not None and item.status != InstrumentStatus.ACTIVE:
+                raise ValueError("Split requires active instrument")
+    return history
+
+
 def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
     source = SourceRecord.model_validate(dataset.source.model_dump())
     if source.kind != SourceKind.SYNTHETIC or source.rights_status != RightsStatus.PERMITTED:
@@ -90,6 +137,7 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
     if source.generator_id != "nse-fictional-intraday" or source.generator_version not in (
         GENERATOR_VERSION,
         EXTENDED,
+        LIFECYCLE,
         SESSION,
     ):
         raise ValueError("Unexpected generator identity/version")
@@ -99,7 +147,7 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
         artifact_id=SOURCE_ARTIFACT_ID,
         sha256=source.source_sha256,
     )
-    instruments = _unique(dataset.instruments, "instrument_id")
+    instruments = _instrument_history(dataset)
     # Publication timestamp versions each instrument's synthetic facts.
     seen = set()
     for fact in dataset.eligibility:
@@ -118,16 +166,20 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
         if record.provenance != provenance:
             raise ValueError("Record provenance mismatch")
     expected: set[Key] = set()
+    reference = {}
     for session in sessions.values():
         for segment in session.segments:
             if segment.kind != SegmentKind.CONTINUOUS:
                 continue
-            for instrument in instruments.values():
-                if (
-                    instrument.status != InstrumentStatus.ACTIVE
-                    or not instrument.known_and_effective(segment.open_at, segment.open_at)
-                ):
+            visible = instruments_as_of(dataset.instruments, segment.open_at, segment.open_at)
+            symbols = set()
+            for instrument in visible.values():
+                if instrument.status != InstrumentStatus.ACTIVE:
                     continue
+                if instrument.symbol in symbols:
+                    raise ValueError("Ambiguous active symbol")
+                symbols.add(instrument.symbol)
+                reference[instrument.instrument_id, session.session_id] = instrument
                 start = segment.open_at
                 while start + timedelta(seconds=INTERVAL_SEC) <= segment.close_at:
                     expected.add(
@@ -140,7 +192,7 @@ def validate_dataset(dataset: SyntheticDataset) -> CoverageReport:
         key = candle_key(candle)
         if key not in expected:
             raise ValueError("Unknown instrument/session, or candle outside aligned calendar slots")
-        instrument = instruments[candle.instrument_id]
+        instrument = reference[candle.instrument_id, candle.context.session_id]
         session = sessions[candle.context.session_id]
         if not instrument.known_and_effective(candle.start_at, candle.available_at):
             raise ValueError(

@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 accepted. Sprint 4.1 accepted. Sprint 4.2 scanner evidence ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 accepted. Sprint 4.1 accepted. Sprint 4.2 accepted. Sprint 4.3 lifecycle fixtures ready for review.
 
 ## Safety boundary
 
@@ -699,3 +699,34 @@ lower IDs when slots are scarce. The report exposes this effect.
 Deserialization checks the configuration hash, rank ordering, watchlist and
 tie groups against the supplied data. Replaying the source remains necessary
 to verify the reported metrics.
+
+## Sprint 4.3 — Synthetic instrument lifecycle (R12, FR-32)
+
+Run `uv run --locked pytest -q tests/test_lifecycle.py`. The generator
+`trading.data.synthetic.generate_lifecycle()` produces a versioned
+`lifecycle-v1` research dataset. Publish with `publish_dataset` and load with
+`FrozenFeed` as for the earlier fixtures. These four eight-minute sessions use
+fictional dates and instruments. Each minute becomes available two seconds
+after its close.
+
+| Session | Reference event | Expected entry screen after four minutes and two seconds |
+|---|---|---|
+| life-5 | ALPHA and BETA listed | No prior session |
+| life-6 | ALPHA changes symbol from SYNALPHA to SYNGROW | ALPHA keeps its history. BETA remains eligible. |
+| life-7 | ALPHA splits 2 for 1. BETA delists. GAMMA lists using SYNBETA. | ALPHA blocked for split, BETA inactive, GAMMA lacks prior data |
+| life-8 | First full prior session on the new price basis | ALPHA and GAMMA can rank using life-7 data |
+
+Resolve names by stable instrument ID using
+`instruments_as_of(records, at, known_at)` on validated records. A state must
+be both published by the knowledge cutoff and effective at the requested
+instant. The latest effective state wins. Changes in this fixture are published
+one hour before the open. Inactive instruments retain historical observations.
+Simultaneous active symbol collisions and reuse of a retired ID are rejected.
+
+Prices and volume remain raw. The forward split marker blocks new entries for
+its effective session (SPLIT_BOUNDARY). Intraday features restart each session.
+No price backfill, share conversion, cash adjustment or cross-split return is
+inferred. Held IDs still reserve monitoring slots. The paired execution demo
+rejects lifecycle input. Late corporate-action corrections, adjusted return
+series, real exchange reference history and position conversion are outside
+this synthetic check. FR-32 also requires separate research and cost evidence.

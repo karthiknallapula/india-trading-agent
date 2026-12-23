@@ -8,7 +8,8 @@ from pathlib import Path
 from pydantic import Field, model_validator
 
 from trading.data.storage import FrozenFeed, load_dataset, manifest_digest
-from trading.data.validation import select_as_of
+from trading.data.synthetic import LIFECYCLE
+from trading.data.validation import instruments_as_of, select_as_of
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 from trading.domain.reference import Direction, InstrumentStatus, SegmentKind, SessionKind
 
@@ -243,7 +244,12 @@ def scan(
         for c in select_as_of(data.candles, current.open_at):
             if c.context.session_id == prior.session_id:
                 history[c.instrument_id].append(c)
-    instruments = {i.instrument_id: i for i in data.instruments if i.available_at <= t}
+    # Keep the original audit universe for single-record fixtures.
+    instruments = (
+        instruments_as_of(data.instruments, t, t)
+        if data.source.generator_version == LIFECYCLE
+        else {i.instrument_id: i for i in data.instruments if i.available_at <= t}
+    )
     history_by_id = defaultdict(list)
     for fact in data.eligibility:
         if fact.available_at <= t:
@@ -276,6 +282,9 @@ def scan(
             or not all(inst.known_and_effective(at, at) for at in (current.open_at, t))
         ):
             issues.append("INSTRUMENT_UNAVAILABLE")
+            continue
+        if inst.split_factor is not None and inst.effective_from == current.open_at:
+            issues.append("SPLIT_BOUNDARY")
             continue
         directions[key] = tuple(
             d

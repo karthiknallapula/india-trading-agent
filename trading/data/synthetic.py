@@ -28,6 +28,7 @@ from trading.domain import (
 GENERATOR_VERSION = "v1"
 EXTENDED = "extended-v1"
 SESSION = "session-v1"
+LIFECYCLE = "lifecycle-v1"
 TICK = Decimal("0.05")
 INTERVAL_SEC = 60
 SOURCE_ID = "synthetic-fixture"
@@ -53,6 +54,19 @@ def canonical_json(value: object) -> bytes:
 def source_specification(seed: int, version: str = GENERATOR_VERSION) -> bytes:
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("Seed must be an integer in [0, 2**32)")
+    if version == LIFECYCLE:
+        return canonical_json(
+            dict(
+                generator="nse-fictional-intraday",
+                version=version,
+                seed=seed,
+                interval_sec=60,
+                calendar="fictional-4x8",
+                case="rename-split-delist-symbol-reuse",
+                prices="raw",
+                split_policy="skip-entry-session",
+            )
+        )
     if version == SESSION:
         return canonical_json(
             dict(
@@ -147,6 +161,8 @@ def _fixture(seed, version):
     )
     if version == SESSION:
         return _session(spec, source, instruments, eligibility, provenance, seed)
+    if version == LIFECYCLE:
+        return _lifecycle(spec, source, instruments, eligibility, provenance, seed)
     if version == EXTENDED:
         return _extended(spec, source, instruments, eligibility, provenance, seed)
     sessions = []
@@ -274,8 +290,8 @@ def _record(
 
 
 def run_name(seed: int, version: str) -> str:
-    if version == SESSION:
-        return f"session-v1-seed-{seed}"
+    if version in (SESSION, LIFECYCLE):
+        return f"{version}-seed-{seed}"
     return f"extended-v1-seed-{seed}" if version == EXTENDED else f"seed-{seed}"
 
 
@@ -408,3 +424,76 @@ def _session(spec, source, instruments, eligibility, provenance, seed):
                     _record(fields, seed, sid, f"{inst.symbol}-{sid}-{minute}", 0, version=SESSION)
                 )
     return SyntheticDataset(spec, source, instruments, eligibility, tuple(sessions), tuple(rows))
+
+
+def generate_lifecycle(seed: int = 42) -> SyntheticDataset:
+    """Four fictional opens with point-in-time names and unadjusted prices."""
+    with localcontext(Context(prec=34)):
+        return _fixture(seed, LIFECYCLE)
+
+
+def _lifecycle(spec, source, instruments, eligibility, provenance, seed):
+    rng = random.Random(seed)
+    a, b = instruments
+    starts = [datetime(2026, 1, day, 3, 45, tzinfo=UTC) for day in range(5, 9)]
+
+    def transition(old, day, **changes):
+        return old.model_copy(
+            update=dict(
+                effective_from=starts[day], available_at=starts[day] - timedelta(hours=1), **changes
+            )
+        )
+
+    renamed = transition(a, 1, symbol="SYNGROW")
+    split = transition(renamed, 2, split_factor=2)
+    retired = transition(b, 2, status=InstrumentStatus.INACTIVE)
+    new = transition(b, 2, instrument_id="syn:GAMMA")
+    facts = (*instruments, renamed, split, retired, new)
+    eligibility = (*eligibility, transition(eligibility[1], 2, instrument_id=new.instrument_id))
+    sessions, rows = [], []
+    for i, start in enumerate(starts):
+        sid = f"life-{start.day}"
+        end = start + timedelta(minutes=8)
+        sessions.append(
+            MarketSession(
+                session_id=sid,
+                trade_date=start.date(),
+                kind=SessionKind.SPECIAL,
+                available_at=REFERENCE_AT,
+                provenance=provenance,
+                open_at=start,
+                close_at=end,
+                segments=(
+                    SessionSegment(kind=SegmentKind.CONTINUOUS, open_at=start, close_at=end),
+                ),
+            )
+        )
+        for inst, price in ((a, 200), (b, 80)) if i < 2 else ((split, 100), (new, 35)):
+            for minute in range(8):
+                t = start + timedelta(minutes=minute)
+                p = Decimal(price)
+                fields = dict(
+                    instrument_id=inst.instrument_id,
+                    interval_sec=60,
+                    start_at=t,
+                    end_at=t + timedelta(minutes=1),
+                    available_at=t + timedelta(seconds=62),
+                    open=p,
+                    high=p + TICK,
+                    low=p - TICK,
+                    close=p,
+                    volume=rng.randint(100, 200),
+                    provenance=provenance,
+                    is_complete=True,
+                )
+                rows.append(
+                    _record(
+                        fields,
+                        seed,
+                        sid,
+                        f"{inst.instrument_id}-{sid}-{minute}",
+                        0,
+                        version=LIFECYCLE,
+                    )
+                )
+    return SyntheticDataset(spec, source, facts, eligibility, tuple(sessions), tuple(rows))
