@@ -9,13 +9,15 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from trading.data.storage import FrozenFeed, load_dataset, manifest_digest
-from trading.data.synthetic import canonical_json
 from trading.domain import ReplayContext, SegmentKind
 from trading.domain.common import Count, Identifier, Model, PositiveCount, Sha256, UtcTimestamp
+from trading.domain.encoding import canonical_json
 
 from .aggregation import INTERVALS, MINUTE, aggregate_as_of
 from .identity import candle_key, logical_key
 from .indicators import indicators
+
+IndicatorVersion = Literal["indicators-v1"]
 
 
 class FeatureSpec(Model):
@@ -88,7 +90,7 @@ class Payload(Model):
     expires_at: UtcTimestamp
     manifest_hash: Sha256
     config_version: Identifier
-    algorithm_version: Literal["indicators-v1"] = "indicators-v1"
+    algorithm_version: IndicatorVersion = "indicators-v1"
     features: tuple[Feature, ...]
     inputs: tuple[InputRef, ...]
     watermark: UtcTimestamp | None

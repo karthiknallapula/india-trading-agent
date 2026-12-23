@@ -257,3 +257,62 @@ def test_held_activation_requires_fresh_snapshot(path):
             held_snapshot=snapshot,
         )
         assert result.reason == reason and result.decision_key == c.decision_key
+
+
+@pytest.mark.parametrize("change", [dict(period=3), dict(minutes=5), dict(name="ema")])
+def test_required_feature_mismatch_never_calls_rule(early, change):
+    required = S.model_copy(update=change)
+    rules = StrategyRegistry()
+    rules.register(version(features=(required,)), lambda _: pytest.fail("Unexpected rule call"))
+    (result,) = rules.evaluate(early, state(), early.as_of)
+    assert result.reason == "MISSING_FEATURE"
+
+
+def test_held_feature_mismatch_never_calls_rule(path):
+    data = report(path, 182, held=(A,))
+    snap = build_snapshot(
+        path, A, "extended-7", data.as_of, (S,), config_version=data.config.version
+    )
+    assert snap.ready_at(data.as_of)
+    rules = StrategyRegistry()
+    rules.register(
+        version(features=(S.model_copy(update={"period": 3}),)),
+        lambda _: pytest.fail("Unexpected held rule call"),
+    )
+    (result,) = rules.evaluate(data, state(A, LONG), data.as_of, held_snapshot=snap)
+    assert result.reason == "MISSING_FEATURE"
+
+
+def test_only_declared_required_inputs_in_strategy_order(path):
+    optional = FeatureSpec(minutes=1, name="sma", period=2, required=False)
+    data = report(path, 602, (S, F, optional))
+    seen = []
+    rules = StrategyRegistry()
+    rules.register(version(features=(F, S)), lambda features: seen.append(features))
+    rules.register(
+        version(name="second", features=(optional.model_copy(update={"required": True}),)),
+        lambda _: pytest.fail("Optional feature substituted for mandatory input"),
+    )
+    results = rules.evaluate(data, state(), data.as_of)
+    assert [r.reason for r in results] == ["NO_CONSENSUS", "MISSING_FEATURE"]
+    assert len(seen) == 1 and isinstance(seen[0], tuple)
+    assert tuple(f.spec for f in seen[0]) == (F, S)
+
+
+def test_registry_version_identity_and_algorithm(early):
+    rules = registry()
+    with pytest.raises(ValueError, match="Duplicate"):
+        rules.register(version(source_commit="b" * 40, ttl_seconds=1), lambda _: LONG)
+    rules.register(version(version="v2"), lambda _: LONG)
+    one, two = rules.evaluate(early, state(), early.as_of)
+    assert one.action == "ENTER_SHORT" and two.action == "ENTER_LONG"
+    assert one.strategy_version.version == "v1" and two.strategy_version.version == "v2"
+    assert one.signal_key != two.signal_key and one.decision_key != two.decision_key
+    with pytest.raises(ValueError, match="algorithm_version"):
+        Candidate.model_validate(one.model_dump() | {"algorithm_version": "indicators-v2"})
+
+
+def test_invalid_rsi_range(early):
+    feature = early.rows[0].snapshot.features[0]
+    with pytest.raises(ValueError, match="RSI"):
+        rsi_fixture((feature.model_copy(update={"value": Decimal("100.01")}),))

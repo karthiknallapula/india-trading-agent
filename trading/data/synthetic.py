@@ -1,7 +1,6 @@
 """Deterministic, fictional input scenarios; no market-data provider access."""
 
 import hashlib
-import json
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,6 +23,7 @@ from trading.domain import (
     SourceKind,
     SourceRecord,
 )
+from trading.domain.encoding import canonical_json as canonical_json
 
 GENERATOR_VERSION = "v1"
 EXTENDED = "extended-v1"
@@ -44,11 +44,6 @@ class SyntheticDataset:
     eligibility: tuple[EligibilitySnapshot, ...]
     sessions: tuple[MarketSession, ...]
     candles: tuple[Candle, ...]
-
-
-def canonical_json(value: object) -> bytes:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return (encoded + "\n").encode()
 
 
 def source_specification(seed: int, version: str = GENERATOR_VERSION) -> bytes:

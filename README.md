@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.4 accepted. Step 4.5 dataset path checks ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.5 accepted. Step 4.6 strategy checks ready for review.
 
 ## Safety boundary
 
@@ -774,3 +774,30 @@ Windows file symlinks separately depend on privileges.
 The offline store assumes trusted ancestors above the supplied root and
 a stable local filesystem during verification and use. Concurrent path
 replacement is outside this guarantee. Archive ingestion is deferred to M2.
+
+## Sprint 4.6 — Trusted strategy rules (R20)
+
+Place checked-in rule code in `trading/research/rules/`. The registry still
+exports `rsi_fixture` for existing callers. A rule receives a tuple of frozen
+Feature values in declaration order. It may return LONG, SHORT or None.
+The fixture accepts RSI values from 0 through 100. The registry checks
+eligibility, positions and timing and decides whether a direction can become
+an entry or exit candidate. The simulator owns sizing and order handling.
+
+Use a new version for a changed strategy. A registry rejects duplicate
+(name, version) pairs even when the commit or TTL changes. A different period,
+interval, name or mandatory flag cannot substitute for a required feature.
+Missing inputs produce MISSING_FEATURE before calling the rule. Snapshots
+and candidates both require indicators-v1. Other configuration, source,
+readiness and freshness checks can also block evaluation.
+
+Run `uv run --locked pytest -q tests/test_strategy.py tests/test_rule_boundary.py`.
+The AST tests review direct imports and selected file, clock and dynamic
+calls in the registry and checked-in rule package. A fresh interpreter also
+checks the RSI module's runtime imports. The registry imports scanner and
+snapshot models, whose modules load data dependencies. The standalone RSI
+rule only needs the feature type for static analysis.
+
+Only register reviewed deterministic callables. These tests do not enforce
+purity of arbitrary Python callbacks, isolate process state or authenticate
+the source commit supplied by the caller. No sandbox is provided.

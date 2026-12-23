@@ -2,19 +2,19 @@
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_EVEN, Context, Decimal
 from hashlib import sha256
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from trading.data.synthetic import canonical_json
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
+from trading.domain.encoding import canonical_json
 from trading.domain.reference import Direction
 
 from .identity import logical_key
+from .rules.rsi import rsi_fixture as rsi_fixture
 from .scanner import ScanReport
-from .snapshot import Feature, FeatureSnapshot, FeatureSpec
+from .snapshot import Feature, FeatureSnapshot, FeatureSpec, IndicatorVersion
 
 
 class StrategyVersion(Model):
@@ -67,7 +67,7 @@ class Candidate(Model):
     signal_key: Sha256
     scope_id: Identifier
     session_id: Identifier
-    algorithm_version: Identifier
+    algorithm_version: IndicatorVersion
     screen_key: Sha256
     snapshot_key: Sha256
     instrument_id: Identifier
@@ -160,19 +160,6 @@ class Candidate(Model):
 
 
 Rule = Callable[[tuple[Feature, ...]], Direction | None]
-
-
-def rsi_fixture(features: tuple[Feature, ...]) -> Direction | None:
-    """Synthetic branch-coverage rule. Exact ties or disagreement abstain."""
-    if not features or any(f.spec.name != "rsi" or f.value is None for f in features):
-        raise ValueError("Reference rule requires RSI")
-    context = Context(prec=34, rounding=ROUND_HALF_EVEN)
-    scores = [f.value.quantize(Decimal("1e-18"), context=context) for f in features]
-    if all(score > 50 for score in scores):
-        return Direction.LONG
-    if all(score < 50 for score in scores):
-        return Direction.SHORT
-    return None
 
 
 class StrategyRegistry:
