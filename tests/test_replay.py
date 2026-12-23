@@ -159,3 +159,27 @@ def test_repeat_and_seal(tmp_path, feed):
         s.close()
     with pytest.raises(ValueError, match="checkpoint"):
         Session(tmp_path, feed, p, resume=True)
+
+
+def test_seal_requires_exact_venue_schedule(tmp_path, feed):
+    s = Session(tmp_path, feed, paired(feed, COMMIT))
+    try:
+        while (at := s.next_at()) is not None:
+            s.step(at)
+        db = s.j.venue.db
+        for change in (
+            "DELETE FROM evaluations WHERE rowid=1",
+            "UPDATE evaluations SET cutoff='wrong' WHERE rowid=1",
+            "UPDATE slots SET instrument='unexpected' WHERE rowid=1",
+            "DELETE FROM slots WHERE rowid=1",
+        ):
+            db.execute("SAVEPOINT damage")
+            assert db.execute(change).rowcount == 1
+            with pytest.raises(ValueError, match="Venue schedule mismatch"):
+                finalize(s)
+            assert s.j.db.execute("SELECT final FROM driver").fetchone()[0] == 0
+            db.execute("ROLLBACK TO damage")
+            db.execute("RELEASE damage")
+        assert finalize(s)["result"] == "COMPLETE"
+    finally:
+        s.close()

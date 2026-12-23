@@ -8,6 +8,7 @@ from hashlib import sha256
 from .events import Fill, Final, Posting, canonical, parse_line
 from .matching import short_stress
 from .run import h
+from .stores import stamp
 
 
 def verify(session, b):
@@ -82,6 +83,25 @@ def verify(session, b):
     return exposure, stress, len(trades)
 
 
+def verify_schedule(session):
+    """Require complete venue evidence before finalizing fees or sealing the run."""
+    db = session.j.venue.db
+    expected = {
+        (symbol, stamp(start), stamp(cutoff))
+        for cutoff, start in session.cutoffs.items()
+        for symbol in session.symbols
+    }
+    evaluations = list(db.execute("SELECT instrument,start,cutoff FROM evaluations"))
+    slots = list(db.execute("SELECT instrument,start FROM slots"))
+    if (
+        len(evaluations) != len(expected)
+        or set(map(tuple, evaluations)) != expected
+        or len(slots) != len(expected)
+        or set(map(tuple, slots)) != {(symbol, start) for symbol, start, _ in expected}
+    ):
+        raise ValueError("Venue schedule mismatch")
+
+
 def finalize(session):
     j = session.j
     if (
@@ -89,6 +109,7 @@ def finalize(session):
         or j.db.execute("SELECT final OR busy FROM driver").fetchone()[0]
     ):
         raise ValueError("Expected unsealed drain boundary")
+    verify_schedule(session)
     j.deliver()
     j.reconcile()
     issues = []
