@@ -168,13 +168,20 @@ def _sort_candles(candles: tuple[Candle, ...]) -> tuple[Candle, ...]:
     return tuple(sorted(candles, key=lambda c: (candle_key(c), c.revision)))
 
 
+def _reject_redirect(path: Path) -> None:
+    if path.is_symlink() or path.is_junction():
+        raise ValueError("Symlinks and junctions are not allowed in dataset paths")
+
+
 def publish_dataset(root: Path, dataset: SyntheticDataset) -> Path:
     """Single-host offline publish: validate staged version, atomically rename, never overwrite."""
     coverage = validate_dataset(dataset)
     version = run_name(dataset.source.seed, dataset.source.generator_version)
     parent = root / DATASET_ID
-    parent.mkdir(parents=True, exist_ok=True)
     target = parent / version
+    for directory in (root, parent, target):
+        _reject_redirect(directory)
+    parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         raise FileExistsError(f"Immutable dataset already exists: {target}")
     stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=parent))
@@ -232,6 +239,7 @@ def publish_dataset(root: Path, dataset: SyntheticDataset) -> Path:
             or _sort_candles(loaded.candles) != _sort_candles(dataset.candles)
         ):
             raise ValueError("Staged dataset did not round-trip exactly")
+        _reject_redirect(target)
         if target.exists():
             raise FileExistsError(f"Immutable dataset already exists: {target}")
         os.rename(stage, target)
@@ -242,17 +250,23 @@ def publish_dataset(root: Path, dataset: SyntheticDataset) -> Path:
 
 
 def _safe_path(root: Path, relative: str) -> Path:
-    candidate = root / relative
-    resolved_root = root.resolve()
-    # Check every component, not only the final file; no external symlink references.
+    # The caller chooses the root. Check it and all components before resolving.
+    part = Path(relative)
+    if part.anchor or ".." in part.parts:
+        raise ValueError("Artifact outside dataset root")
     current = root
-    for component in Path(relative).parts:
-        current /= component
-        if current.is_symlink():
-            raise ValueError("Symlinks are not dataset artifacts")
-    if not candidate.resolve().is_relative_to(resolved_root) or not candidate.is_file():
+    try:
+        _reject_redirect(root)
+        resolved_root = root.resolve(strict=True)
+        for component in part.parts:
+            current /= component
+            _reject_redirect(current)
+        resolved = current.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Artifact missing or unresolvable") from exc
+    if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
         raise ValueError("Artifact missing or outside dataset root")
-    return candidate
+    return resolved
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -276,7 +290,7 @@ class FrozenFeed:
 def manifest_digest(path: Path | FrozenFeed):
     if isinstance(path, FrozenFeed):
         return path.digest
-    return hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
+    return _hash_file(_safe_path(path, "manifest.json"))
 
 
 def load_dataset(path: Path | FrozenFeed) -> tuple[SyntheticDataset, DatasetManifest]:

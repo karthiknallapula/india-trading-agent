@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.3 accepted. Step 4.4 reproducibility checks ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.4 accepted. Step 4.5 dataset path checks ready for review.
 
 ## Safety boundary
 
@@ -755,3 +755,22 @@ the ledger and rejects inexact operations. All three replay cases must match
 the existing economic log and report fingerprints under both normal and low
 precision. The independent equity check uses fractions. The clock check
 covers direct reads in project code and does not audit third-party libraries.
+
+## Sprint 4.5 — Dataset paths (R17)
+
+Use ordinary directories for the publication root, dataset ID and version.
+The reader rejects symbolic links and Windows directory junctions at the
+supplied dataset root and along each artifact path, including redirects to
+another directory inside the dataset. Artifact and manifest reads require
+an existing regular file resolved strictly beneath the dataset root.
+The manifest digest uses the same checks. FrozenFeed retains its previously
+verified in-memory copy.
+
+Run `uv run --locked pytest -q -rs tests/test_storage_paths.py tests/test_data.py`.
+The six directory cases create native junctions on Windows and directory
+symlinks on POSIX. Failure to create a Windows junction fails the test.
+Windows file symlinks separately depend on privileges.
+
+The offline store assumes trusted ancestors above the supplied root and
+a stable local filesystem during verification and use. Concurrent path
+replacement is outside this guarantee. Archive ingestion is deferred to M2.
