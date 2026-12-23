@@ -112,6 +112,7 @@ class Mark(Model):
 
 
 BLOCKS = {
+    "SCANNER_FAILURE": ("RUN", "RUN_END"),
     "SIGN_FLIP": ("RUN", "RUN_END"),
     "CONFLICTING_DUPLICATE": ("RUN", "RUN_END"),
     "FUNDING_DEFICIT": ("RUN", "RUN_END"),

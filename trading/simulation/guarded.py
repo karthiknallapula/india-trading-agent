@@ -136,11 +136,16 @@ class GuardedReplay(FundedReplay):
             return self.pending_decision[1].decision, "AUTHORIZED"
         return super().authorization_source(signal)
 
+    def exit_blocked(self):
+        # Research availability can veto entry but never defeat protective exits.
+        return self.db.execute("""SELECT 1 FROM blocks WHERE code NOT IN
+            ('STALE_MARK','FUNDING_DEFICIT','LOSS_CAP','DRAWDOWN_CAP',
+             'CAPACITY_EXCEEDED','SCANNER_FAILURE')""").fetchone()
+
     def blocked(self, row):
         if decode(row).purpose == "ENTRY":
             return super().blocked(row)
-        return self.db.execute("""SELECT 1 FROM blocks WHERE code NOT IN
-            ('STALE_MARK','FUNDING_DEFICIT','LOSS_CAP','DRAWDOWN_CAP','CAPACITY_EXCEEDED')""").fetchone()
+        return self.exit_blocked()
 
     def authorize(self, o):
         plan = self.plan()
@@ -605,8 +610,7 @@ class GuardedReplay(FundedReplay):
             for r, o in live
         ):
             return
-        if self.db.execute("""SELECT 1 FROM blocks WHERE code NOT IN
-            ('STALE_MARK','FUNDING_DEFICIT','LOSS_CAP','DRAWDOWN_CAP','CAPACITY_EXCEEDED')""").fetchone():
+        if self.exit_blocked():
             return
         if len(live) == 1 and live[0][1].purpose == "REDUCE":
             row, old = live[0]

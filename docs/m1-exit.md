@@ -1,0 +1,116 @@
+# M1 technical exit review
+
+24 December 2026 · Sprint 4.8 · Offline synthetic NSE cash research only
+
+**Disposition.** Recommend owner acceptance of the synthetic foundation after
+the regression suite and paired export checks pass on the reviewed tree.
+The project master's Part 1 M1 gate and final verification register supersede
+the older milestone table. That table mentions public archives, a broker cost
+calculator and porting external strategies. This review uses locally generated
+data, independently checked fictional costs and an RSI fixture. It establishes
+no market edge, executable prices, broker compatibility or live readiness.
+
+## Exit criteria and evidence
+
+| Part 1 criterion | Implementation and reproducible checks |
+|---|---|
+| Reproducible inputs | Synthetic source specification, immutable Parquet partitions, manifest and readback. test_data, test_storage_paths, test_portability. Compare physical file digests within the same environment and logical keys across platforms. |
+| Point-in-time observations | Select revisions at publication cutoff, retain invalidations and gaps, require completed bars and respect the session calendar. test_pipeline, test_aggregation, test_snapshot, test_lifecycle. |
+| Signed decisions and controls | Scanner, rule registry, activation and risk gate precede local dispatch. test_strategy, test_protection, test_simulation, test_replay. A held instrument can be monitored without being eligible for entry. |
+| Scenario costs | test_accounting includes a rational cost check, fee floors, order-level partial fills, FIFO, short collateral, loss halts and once-only rounding. Rates remain fictional. |
+| Execution and faults | test_exchange, test_journal and test_protection cover limit orders, liquidity, missing evidence, delayed reports, crash checkpoints, fencing, stops, deadline exits and reversals. test_replay checks integrated restart and failure status. |
+| Reproducible ledger | Run the two exports below. Independently sum signed fills and posting costs, check the closing marks, inspect both databases and compare the six existing golden fingerprints. |
+| Real-data needs | N-09 and FR-32 require documented rights, source identity, coverage, calendars, reference history, corporate actions and time-of-availability evidence. The next section defines the handoff. |
+| No live route | Inspected project code, dependencies and entry points. ExecutionPort is a contract. SyntheticPort uses the local journal and venue. No broker transport, secret-backed dispatch, subscription or account connection is present. This is a source review, not OS-level isolation. |
+
+## Finding corrected during exit
+
+The integrated driver called the monitor before scanning but could stop on
+a scanner exception, preventing future virtual deadlines. This was reproduced
+at activation and while holding both positions. SCANNER_FAILURE now persists
+for the run. The driver drops unsubmitted activations, blocks fresh risk,
+keeps monitoring and permits protective and reducing orders. It retains a
+critical result even when all positions close. Capacity overflow separately
+suppresses activation while retaining the monitor set.
+
+The tests inject failures before queued entries and after both entries fill,
+restart from a completed pass and require 48 evaluations, respectively zero
+and four fills, flat inventory, one incident and a critical final result.
+A third test forces three monitors into capacity two. Failures in journal,
+settlement or reconciliation are outside the catch around read-only research.
+An interrupted driver pass still refuses automatic resume. No background
+process advances the virtual clock when this program stops.
+
+## Review finding register
+
+The following maps the M1 portions of R01–R24 to the tests or remaining
+milestone. A later phase still needs separate evidence wherever indicated.
+
+| IDs | Evidence or remaining work |
+|---|---|
+| R01, R02, R03 | Logical identities independent of storage layout, exact-time decisions and activation checks, prefix and revision tests in test_identity, test_strategy and test_pipeline. |
+| R04, R11 | Full-bar eligibility, revision cutoff, price bands and liquidity in test_exchange. Real exchange rules remain unverified. |
+| R05, R06 | Half-even RSI boundary, fractional references and generated prefix checks in test_indicators. |
+| R07, R08 | Provenance and single opportunity claims in test_simulation, test_identity and test_journal. Audit metadata stays separate from economic records. |
+| R09, R19 | Capacity, scanner faults and independent control paths in test_protection and test_replay, including the exit fix above. |
+| R10 | Explicit thresholds, configuration identity and tie groups in test_scanner. |
+| R12, R13, R14 | test_lifecycle and test_pipeline cover synthetic reference changes and missing data. M2 must distinguish unknown gaps from no trades and reconcile real corrections. M3 must quantify selection bias. |
+| R15 | The recorded two-instrument baseline satisfies M1 measurement only. Test larger universes and revision-aware incremental equivalence before M3. |
+| R16, R17 | Process variations and native junction checks in test_portability and test_storage_paths. Trusted stable filesystem assumed. Archive extraction controls belong to M2. |
+| R18, R20 | test_rule_boundary and test_strategy check trusted rule dependencies and feature matching. Reassess public interfaces before M4 reuse. No arbitrary-code sandbox. |
+| R21, R22 | One strategy per execution scope, serial funding checks, ATR and tick sizing in test_simulation and test_protection. |
+| R23, R24 | README records the toolchain and module map. indicators-v1 uses continuous-segment history. test_indicators and test_snapshot check resets and feasibility. Alternative histories require separate experiments. |
+
+The approved Sprint 3 v0.3 matrix is grouped below by failure mode. These
+references identify test families, not a claim that every design example
+was rerun verbatim.
+
+| Sprint 3 findings | Evidence |
+|---|---|
+| 01, 09, 14, 22, 24, 28 | Virtual clock ordering, working boundaries, expiry, breaks and ACK versus verified protection in test_simulation, test_exchange and test_protection. |
+| 02, 03, 04, 06, 20, 25 | Reservation retention, process death, duplicates, economic identity, no blind resend and reconciliation in test_journal, test_simulation and test_replay. |
+| 05, 08, 15, 19, 21, 26, 27 | Stop gaps, repricing, deadline budgets, monitor priority, exit preflight and through-stop fills in test_protection and test_replay. |
+| 07, 13, 16, 17 | Band uncertainty, external intervention, price improvement and touch limits in test_exchange and test_replay. |
+| 10, 11, 12, 18, 23 | Funding, loss controls, rounding, cost-inclusive risk and serial batch ordering in test_accounting, test_simulation and test_protection. |
+
+## Reproduce the exit checks
+
+Use a clean checkout with Python 3.12, locked dependencies and new output
+directories. Both exports must use the same source. Example for PowerShell:
+
+```powershell
+uv lock --check
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked pytest -q -rs --hypothesis-show-statistics
+uv run --locked python -m trading.simulation.acceptance --root runs/exit-a
+uv run --locked python -m trading.simulation.acceptance --root runs/exit-b
+uv run --locked python tools/check_m1.py runs/exit-a runs/exit-b --commit (git rev-parse HEAD)
+```
+
+The checker uses the standard library on trusted local exports and opens the
+SQLite stores read-only. Verify the reviewed commit independently. The
+checker compares recorded provenance and does not authenticate a source owner.
+
+| Scenario | Final state | Fills | Fees | Closing equity | Residual |
+|---|---|---:|---:|---:|---|
+| Base | COMPLETE | 4 | 23.96 | 9,976.04 | Flat |
+| Band outage | QUALIFIED_UNRESOLVED_BAND | 4 | 23.96 | 9,976.04 | Flat with unresolved evidence |
+| Locked cover | INCOMPLETE_CRITICAL | 3 | 18.03 | 9,981.97 | ALPHA short four shares |
+
+Only the base session completes normally. The locked run has 40 of separate
+stress, no invented cover and no hypothetical stress debit. A higher closing
+equity in this case reflects fewer paid fills and does not indicate success.
+
+## M2 handoff
+
+M2 has not started. Obtain owner approval for a named read-only source and
+scope before acquisition. Establish use and storage rights, costs and hosting,
+then verify sample timestamps, trading calendars, coverage of delisted names,
+eligibility history, raw versus adjusted prices, revisions, missing minutes
+and corporate-action semantics. Preserve retrieval times, source versions,
+hashes, terms and permitted use. Keep synthetic fixtures when rights are
+unclear. M3 requires licensed or otherwise permitted history and preregistered
+holdout rules. Broker contact, credentials, deployment, capital and live orders
+remain outside this review. External independent review is still outstanding.

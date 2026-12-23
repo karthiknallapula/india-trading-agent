@@ -292,25 +292,43 @@ class Session:
         j = self.j
         held = tuple(s for s in self.symbols if j.position(s))
         pending = tuple(sorted({o.instrument_id for _, o in j.orders(purpose="ENTRY")}))
-        report = scan(
-            self.feed, self.session.session_id, j.now, self.spec.screen, held=held, pending=pending
-        )
-        snapshots = {
-            s: build_snapshot(
+        try:
+            report = scan(
                 self.feed,
-                s,
                 self.session.session_id,
                 j.now,
-                self.spec.screen.specs,
-                config_version=self.spec.screen.version,
+                self.spec.screen,
+                held=held,
+                pending=pending,
             )
-            for s in held
-        }
+            snapshots = {
+                s: build_snapshot(
+                    self.feed,
+                    s,
+                    self.session.session_id,
+                    j.now,
+                    self.spec.screen.specs,
+                    config_version=self.spec.screen.version,
+                )
+                for s in held
+            }
+        except Exception as exc:
+            # Only the read-only research calls above are recoverable here.
+            # Never retry queued decisions after losing the authorization view.
+            with j.write():
+                j.block("SCANNER_FAILURE")
+                j.log("RUN", "SCANNER_FAILURE." + type(exc).__name__)
+                j.db.execute("DELETE FROM activations")
+            j.monitor()
+            return None
         return report, snapshots
 
     def decide(self):
         j = self.j
-        report, held = self.view()
+        view = self.view()
+        if view is None:
+            return
+        report, held = view
         for row in sorted(report.rows, key=lambda r: r.instrument_id):
             symbol = row.instrument_id
             state = self.state(symbol)
@@ -359,7 +377,10 @@ class Session:
         ).fetchall()
         if not due:
             return
-        report, held = self.view()
+        view = self.view()
+        if view is None:
+            return
+        report, held = view
         checks = []
         bars = {}
         for (body,) in due:
@@ -395,9 +416,13 @@ class Session:
             j.deliver()
             j.emit_marks()
         plan = j.monitor()
-        if at in self.decisions and not plan.reason:
-            self.decide()
-        self.activate()
+        if plan.reason:
+            with j.write():
+                j.db.execute("DELETE FROM activations WHERE due<=?", (stamp(at),))
+        elif not j.db.execute("SELECT 1 FROM blocks WHERE code='SCANNER_FAILURE'").fetchone():
+            if at in self.decisions:
+                self.decide()
+            self.activate()
         with j.write():
             j.db.execute("UPDATE driver SET busy=0,done=?", (stamp(at),))
         self.done = at

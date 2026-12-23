@@ -117,7 +117,7 @@ def finalize(session):
     issues = []
     for db, name, query in (
         (j.db, "pending", "SELECT 1 FROM activations"),
-        (j.db, "blocked", "SELECT 1 FROM blocks"),
+        (j.db, "blocked", "SELECT 1 FROM blocks WHERE code!='SCANNER_FAILURE'"),
         (
             j.db,
             "reservation",
@@ -132,6 +132,8 @@ def finalize(session):
             issues.append(name)
     if not issues:
         j.finalize_fees()
+    if j.db.execute("SELECT 1 FROM blocks WHERE code='SCANNER_FAILURE'").fetchone():
+        issues.append("SCANNER_FAILURE")
     b = j.balance()
     exposure, stress, count = verify(session, b)
     if not b.fresh or b.equity is None:

@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.6 accepted. Step 4.7 performance baseline ready for review.
+Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.7 accepted. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 

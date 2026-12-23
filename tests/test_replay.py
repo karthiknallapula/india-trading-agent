@@ -194,3 +194,64 @@ def test_seal_requires_exact_venue_schedule(tmp_path, feed):
         assert finalize(s)["result"] == "COMPLETE"
     finally:
         s.close()
+
+
+@pytest.mark.parametrize("phase", ["activation", "held"])
+def test_scanner_failure_preserves_deadlines(tmp_path, feed, monkeypatch, phase):
+    from trading.simulation import replay
+
+    spec = paired(feed, COMMIT)
+    s = Session(tmp_path, feed, spec)
+    try:
+        start = s.session.open_at
+        if phase == "held":
+            s.play(until=start + timedelta(minutes=6, seconds=2))
+            assert [s.j.position(key) for key in s.symbols] == [-4, 4]
+        else:
+            s.play(until=start + timedelta(minutes=3, seconds=2))
+            assert s.j.db.execute("SELECT count(*) FROM activations").fetchone()[0] == 2
+        calls = []
+
+        def fail(*args, **kwargs):
+            calls.append(True)
+            raise RuntimeError("fixture scanner unavailable")
+
+        monkeypatch.setattr(replay, "scan", fail)
+        s.play(until=start + timedelta(minutes=8))
+        assert calls == [True]
+        assert s.j.db.execute("SELECT count(*) FROM activations").fetchone()[0] == 0
+    finally:
+        s.close()
+    s = Session(tmp_path, feed, spec, resume=True)
+    try:
+        result = s.play()
+        assert calls == [True]
+        assert result["slots"] == 48 and result["open"] == {}
+        assert result["trades"] == (4 if phase == "held" else 0)
+        assert result["result"] == "INCOMPLETE_CRITICAL"
+        assert "SCANNER_FAILURE" in result["issues"]
+        events = [json.loads(line)["payload"] for line in s.j.stores.lines()]
+        assert sum(e.get("code") == "SCANNER_FAILURE" for e in events) == 1
+    finally:
+        s.close()
+
+
+def test_capacity_overflow_at_activation(tmp_path, feed, monkeypatch):
+    from trading.simulation.batch import monitors
+
+    s = Session(tmp_path, feed, paired(feed, COMMIT))
+    try:
+        s.play(until=s.session.open_at + timedelta(minutes=3, seconds=2))
+        assert s.j.db.execute("SELECT count(*) FROM activations").fetchone()[0] == 2
+        plan = monitors(2, (*s.symbols, "syn:GAMMA"))
+        monkeypatch.setattr(s.j, "plan", lambda: plan)
+        monkeypatch.setattr(s, "view", lambda: pytest.fail("Scanner ran during overflow"))
+        s.step(s.next_at())
+        assert not s.j.db.execute("SELECT 1 FROM activations").fetchone()
+        assert not s.j.db.execute("SELECT 1 FROM outbox").fetchone()
+        assert s.j.db.execute("SELECT code FROM blocks").fetchone()[0] == "CAPACITY_EXCEEDED"
+        assert s.j.db.execute(
+            "SELECT symbol FROM control_log WHERE reason='SCAN_SKIPPED_CAPACITY'"
+        ).fetchone()[0] == ",".join(plan.instruments)
+    finally:
+        s.close()
