@@ -20,24 +20,30 @@ eight-minute session with one gap and a later correction.
 
 ```python
 from datetime import timedelta
-from trading.data.history_quality import ArchiveBar, audit_history
+from trading.data.history_quality import audit_history
 from trading.data.synthetic import generate_synthetic
 
 data = generate_synthetic()
 day, instrument = data.sessions[0], data.instruments[0]
 rows = tuple(
-    ArchiveBar(c.instrument_id, c.start_at, (c.open, c.high, c.low, c.close),
-               c.volume, c.context.recorded_at, revision=c.revision)
+    c
     for c in data.candles
     if c.context.session_id == day.session_id and c.instrument_id == instrument.instrument_id
 )
-report = audit_history(rows, source=data.source, instrument=instrument, session=day,
-                       as_of=day.close_at + timedelta(minutes=1))
+report = audit_history(
+    rows,
+    source=data.source,
+    instrument=instrument,
+    session=day,
+    as_of=day.close_at + timedelta(minutes=1),
+)
 print(report.status, report.valid_minutes, report.expected_minutes, report.errors)
 ```
 
 - Supply the complete revision history from one trusted fixture. MockClient
-  history rows are accepted directly as revision zero. Retrieval is an archive
+  history rows are accepted directly as revision zero. Pass M1 candles directly
+  to preserve completeness, provenance and quality flags. Late arrivals trigger
+  review. Suspect or incomplete latest observations block the audit. Retrieval is an archive
   cutoff only. This tool cannot prove what a live strategy knew at market time.
   The caller binds input rows to the source and resolves dated instruments.
 - Requests for `compare=(5, 15, 30)` require separate ArchiveBar rows for

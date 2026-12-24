@@ -243,3 +243,38 @@ def test_alternate_revision_order():
     assert r.errors[0].fields == ("volume",)
     fixed = replace(FIVE, revision=1, retrieved_at=AT + M, volume=610)
     assert audit((fixed, *ROWS, correction, FIVE), as_of=AT + M, compare=(5,)).status == "CLEAN"
+
+
+def test_preserve_m1_flags_without_silent_fallback():
+    inst = DATA.instruments[1]
+    rows = tuple(
+        c
+        for c in DATA.candles
+        if c.instrument_id == inst.instrument_id and c.context.session_id == DAY.session_id
+    )
+    report = audit(rows, instrument=inst)
+    assert report.status == "BLOCKED"
+    assert report.valid_minutes == 6
+    assert set(codes(report)) == {"INCOMPLETE", "SUSPECT"}
+    early = audit(tuple(c for c in rows if c.revision == 0), instrument=inst)
+    assert early.valid_minutes == 7
+
+
+def test_m1_late_flag_review_and_unmarked_incomplete():
+    c = DATA.candles[1]
+    r = audit((ROWS[0], c, *ROWS[2:]))
+    assert r.status == "REVIEW" and "LATE" in [w.code for w in r.warnings]
+    incomplete = c.model_copy(update={"is_complete": False, "quality_flags": ()})
+    assert codes(audit((ROWS[0], incomplete, *ROWS[2:]))) == ["INCOMPLETE"]
+
+
+def test_m1_reference_identity():
+    c = DATA.candles[0]
+    with pytest.raises(ValueError, match="Mixed"):
+        audit(
+            (
+                c.model_copy(
+                    update={"context": c.context.model_copy(update={"session_id": "other"})}
+                ),
+            )
+        )

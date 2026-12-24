@@ -9,9 +9,11 @@ from itertools import pairwise
 from typing import Literal
 
 from trading.domain import (
+    Candle,
     Instrument,
     InstrumentStatus,
     MarketSession,
+    QualityFlag,
     RightsStatus,
     SegmentKind,
     SourceKind,
@@ -20,7 +22,7 @@ from trading.domain import (
 
 from .storage import exact_price
 from .upstox_mock import HistoricalMinute
-from .validation import _on_tick
+from .validation import BAD_FLAGS, _on_tick
 
 MINUTE = timedelta(minutes=1)
 WIDTHS = (1, 5, 15, 30)
@@ -38,6 +40,7 @@ class ArchiveBar:
     retrieved_at: datetime
     minutes: int = 1
     revision: int = 0
+    flags: tuple[QualityFlag, ...] = ()
 
     @classmethod
     def from_minute(cls, row: HistoricalMinute):
@@ -78,6 +81,10 @@ def _utc(t):
 
 
 def _invalid(bar, tick):
+    if type(bar.flags) is not tuple or any(type(f) is not QualityFlag for f in bar.flags):
+        raise ValueError("Invalid archive quality flags")
+    for flag in sorted(BAD_FLAGS.intersection(bar.flags)):
+        yield flag.value
     prices = bar.prices
     if (
         type(prices) is not tuple
@@ -138,7 +145,7 @@ def _anomalies(slots, valid):
 
 
 def audit_history(
-    rows: tuple[ArchiveBar | HistoricalMinute, ...],
+    rows: tuple[ArchiveBar | HistoricalMinute | Candle, ...],
     *,
     source: SourceRecord,
     instrument: Instrument,
@@ -193,7 +200,31 @@ def audit_history(
     errors = []
     warnings = []
     groups = defaultdict(list)
+    runs = set()
     for row in rows:
+        if type(row) is Candle:
+            if _utc(row.context.recorded_at) > cutoff:
+                continue
+            c = Candle.model_validate(row)
+            runs.add((c.context.run_id, c.context.scope_id))
+            if (
+                len(runs) != 1
+                or c.context.session_id != day.session_id
+                or c.provenance != prov
+                or c.interval_sec % 60
+            ):
+                raise ValueError("Mixed run, session, provenance or non-minute candle")
+            flags = c.quality_flags if c.is_complete else (*c.quality_flags, QualityFlag.INCOMPLETE)
+            row = ArchiveBar(
+                c.instrument_id,
+                c.start_at,
+                (c.open, c.high, c.low, c.close),
+                c.volume,
+                c.context.recorded_at,
+                c.interval_sec // 60,
+                c.revision,
+                flags,
+            )
         if type(row) is HistoricalMinute:
             row = ArchiveBar.from_minute(row)
         if type(row) is not ArchiveBar:
@@ -234,6 +265,8 @@ def audit_history(
             errors.extend(Finding(*key, code) for code in issues)
         else:
             valid[key] = latest
+        if QualityFlag.LATE in latest.flags:
+            warnings.append(Finding(*key, "LATE"))
         if any(code for r in records[:-1] for code in _invalid(r, tick)):
             warnings.append(Finding(*key, "SUPERSEDED_INVALID"))
 
