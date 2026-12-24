@@ -3,7 +3,7 @@
 import json
 import re
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -11,11 +11,10 @@ from trading.domain.reference import IST
 
 from .pilot import MINUTE
 from .upstox_pilot import Confirmation, ReadBudget, Subscriptions
+from .upstox_tls import MAX_BYTES, ORIGIN, OfflineTLS, TransportError
 
-ORIGIN = "https://api.upstox.com"
 QUOTE = ORIGIN + "/v2/market-quote/quotes?instrument_key="
 HISTORY = ORIGIN + "/v3/historical-candle/"
-MAX_BYTES = 2_000_000
 
 
 class MockError(ValueError):
@@ -30,6 +29,7 @@ class Reply:
     received_at: datetime
     content_type: str = field(default="application/json", repr=False)
     elapsed_ms: int = 0
+    connect_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,12 @@ def _minutes(data, received, symbol, dates):
 class MockClient:
     """One script per simulated user. The caller supplies monotonic time, never a URL."""
 
-    def __init__(self, replies: tuple[Reply, ...], *, budget: ReadBudget):
+    def __init__(
+        self, replies: tuple[Reply, ...], *, budget: ReadBudget, tls: OfflineTLS | None = None
+    ):
+        if tls is not None and type(tls) is not OfflineTLS:
+            raise MockError("FIXTURES_ONLY")
+        self._tls = tls
         if type(replies) is not tuple or any(type(r) is not Reply for r in replies):
             raise MockError("FIXTURES_ONLY")
         if type(budget) is not ReadBudget:
@@ -191,6 +196,24 @@ class MockClient:
             or type(reply.status) is not int
         ):
             raise MockError("INVALID_REPLY")
+        if self._tls is not None:
+            try:
+                body = self._tls.exchange(
+                    url,
+                    now_ms=now_ms,
+                    connect_ms=reply.connect_ms,
+                    total_ms=reply.elapsed_ms,
+                    status=reply.status,
+                    body=reply.body,
+                )
+                reply = replace(reply, body=body)
+            except TransportError as exc:
+                if str(exc) == "TIMEOUT" and reply.status not in (401, 403, 429):
+                    self._blocked_until = now_ms + reply.elapsed_ms + 1000
+                    raise MockError("TRANSIENT") from None
+                self._closed = True
+                self._tls.close()
+                raise MockError("TRANSPORT_STOPPED") from None
         if reply.status in (401, 403, 429):
             self._closed = True
             raise MockError("SESSION_STOPPED")

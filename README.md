@@ -1,16 +1,46 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.4.1 adds an offline Upstox mock client. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.4.2 adds in-memory TLS verification. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
 Research-only foundation. NSE cash equities only, both long and eligible intraday
-short research. No F&O, Groww credentials, SDK, broker calls, live orders, model
+short research. No F&O, broker credentials, SDK, broker calls, live orders, model
 API, dashboard, deployment or subscriptions. All intraday datasets used during
 M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.4.2 offline HTTPS and credential lifecycle
+
+Run `uv run --locked pytest -q tests/test_upstox_tls.py`. The TLS tests
+require the OpenSSL CLI to generate disposable local certificates. The tests
+also look for the Git for Windows bundled executable. No user certificate,
+account, token or network connectivity is required. Test keys are removed
+as soon as the server contexts load them.
+
+- Pass an OfflineTLS fixture to MockClient to exercise a real TLS handshake
+  over paired memory buffers. The default M2.4.1 script still works separately.
+  The request policy accepts only the three canonical Upstox REST target shapes
+  with synthetic keys. The TLS peer and HTTP Host use market-data.invalid.
+  No broker hostname is resolved. All fixture traffic stays in memory.
+- Each attempt uses a fresh client context trusting only supplied test material,
+  certificate and SAN verification, a TLS 1.2 floor and connection close.
+  A failed handshake prevents any HTTP request. Redirects are never followed.
+  Only after verification is a random synthetic bearer added. The session
+  rejects serialization, suppresses credential echoes and clears its mutable
+  token buffer on close, expiry and authentication failure. This does not
+  guarantee erasure of all temporary Python or TLS copies.
+- Test deadlines use simulated elapsed times with a 2-second connection budget
+  and 5-second total budget. An explicit retry after cooldown consumes quota.
+  These limits are engineering choices for the pilot. The HTTP frames and
+  responses are constructed locally, so no general HTTP parser is exercised.
+
+This rehearsal cannot accept a real broker token. Actual secret-store access,
+process isolation, live certificate trust, network timeouts, signed WebSocket
+hosts and persistent quota recovery remain unverified. Live access is disabled.
+See the [Python SSL reference](https://docs.python.org/3.12/library/ssl.html).
 
 ## M2.4.1 offline client
 
