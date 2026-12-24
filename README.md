@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.2 adds an offline data pilot. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.3 adds offline Upstox fixtures. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,43 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.3 offline Upstox readiness
+
+Run `uv run --locked pytest -q tests/test_upstox_pilot.py`. No account needed.
+The module `trading.data.upstox_pilot` has no HTTP client, WebSocket,
+credentials or live execution path. All examples use fictional securities.
+
+- Share one ReadBudget across a simulated user's REST attempts and retries.
+  It accepts only GET full_quote (1–500 keys), minute_history and
+  minute_intraday (one each). A false result means defer. Invalid inputs raise.
+  Sliding caps are 50/s, 500/min and 2,000/30 min. Reserve operational headroom
+  before a real trial. A restart loses the simulated counters.
+- Subscriptions validates the proposed total state, including pending keys.
+  At most two sockets share 5,000 LTPC or 2,000 Full keys. Mixed use reduces
+  those caps to 2,000 and 1,500 respectively. Count old subscriptions until
+  removal is acknowledged. Duplicate synthetic keys are rejected across modes.
+- Minute represents a provisional Full I1 projection. Synthetic timestamps use
+  millisecond start labels and interval volume uses positive decimal digits.
+  Supply exact prices. No daily cumulative volume substitution or float coercion.
+  Confirmation represents an independent closed intraday observation. Reconcile
+  the latest update against it and pass every revision to M2.2 assess. Withhold
+  conflicting or missing evidence. Do not reuse a prior successful result.
+- Matching is a conservative synthetic test, not proof of provider finality.
+  Historical backfills cannot establish live availability. Measure initial
+  receipt and confirmation separately. Confirm only a bounded sample under
+  the rolling REST budget. A 30-minute run with one confirmation per minute
+  for 100 names would consume 3,000 requests before retries and exceed the cap.
+
+The symbolic operation allowlist only tests policy. M2.4 requires separate
+authorization, approved account access, a local read-only token boundary,
+verified endpoint and redirect controls, and a separate real-data contract.
+Never pass secrets to these fixtures or commit them to the repository.
+
+References checked 24 December 2026 include the [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/),
+[feed modes](https://upstox.com/developer/api-documentation/v3/get-market-data-feed/),
+[intraday candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/)
+and [Analytics Token](https://upstox.com/developer/api-documentation/analytics-token/).
 
 ## M2.2 synthetic pilot
 
