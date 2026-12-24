@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.3 adds offline Upstox fixtures. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.4.1 adds an offline Upstox mock client. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,41 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.4.1 offline client
+
+Run `uv run --locked pytest -q tests/test_upstox_mock.py` without credentials.
+The end-to-end example in `test_mock_through_reconciliation_and_pilot` shows
+how the mock intraday response passes through M2.3 and M2.2 to a synthetic candle.
+
+- Supply a fixed tuple of Reply fixtures and one shared ReadBudget. Each
+  attempt builds its own GET target and matches the next fixture exactly.
+  Only synthetic symbols are accepted. The NSE_EQ|SYN_ identifiers are fictional.
+  There is no network fallback, transport injection or token input.
+- Quotes require exact key coverage. They carry receipt time only and cannot
+  prove freshness. Intraday rows must be closed by receipt on the same IST day.
+  Pass them through reconcile and assess before use. History is limited to
+  28 inclusive days per request as a local precaution and returns separate
+  HistoricalMinute records. Retrieval time does not establish past availability.
+- The mock requires numeric prices, positive integer volume, a zero final
+  open-interest field, minute-aligned IST timestamps and unique rows. It rejects
+  a whole batch on ambiguity, including an unfinished current minute. These
+  assumptions require verification before processing real provider data.
+- Redirects are never followed. 401, 403 and 429 stop the script. A simulated
+  timeout over 5 seconds or a server error requires an explicit retry after
+  a one-second pause following the response. Every retry counts. Call restart
+  to model 30 minutes of quarantine. State is in memory only.
+- MockFeed accepts only single-use fixture codes on feed.invalid and checks
+  subscription capacity. It does not request, resolve or connect to a socket.
+  A new process needs a separate restart policy and fresh authorization.
+
+Before connection, verify actual endpoint and feed-host policies, TLS,
+local secret isolation, durable restart behavior and data rights. Never put
+a token, signed URL or real response in fixtures. See the provider's
+[quote](https://upstox.com/developer/api-documentation/get-full-market-quote/),
+[history](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/)
+and [feed authorization](https://upstox.com/developer/api-documentation/get-market-data-feed-authorize-v3/)
+documentation for the shapes used here.
 
 ## M2.3 offline Upstox readiness
 
