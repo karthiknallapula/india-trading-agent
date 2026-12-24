@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.4.2 adds in-memory TLS verification. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.5.1 adds an offline historical quality audit. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,50 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.5.1 historical quality audit
+
+Run `uv run --locked pytest -q tests/test_history_quality.py`. The audit uses
+one synthetic instrument and session per call. For example, inspect an
+eight-minute session with one gap and a later correction.
+
+```python
+from datetime import timedelta
+from trading.data.history_quality import ArchiveBar, audit_history
+from trading.data.synthetic import generate_synthetic
+
+data = generate_synthetic()
+day, instrument = data.sessions[0], data.instruments[0]
+rows = tuple(
+    ArchiveBar(c.instrument_id, c.start_at, (c.open, c.high, c.low, c.close),
+               c.volume, c.context.recorded_at, revision=c.revision)
+    for c in data.candles
+    if c.context.session_id == day.session_id and c.instrument_id == instrument.instrument_id
+)
+report = audit_history(rows, source=data.source, instrument=instrument, session=day,
+                       as_of=day.close_at + timedelta(minutes=1))
+print(report.status, report.valid_minutes, report.expected_minutes, report.errors)
+```
+
+- Supply the complete revision history from one trusted fixture. MockClient
+  history rows are accepted directly as revision zero. Retrieval is an archive
+  cutoff only. This tool cannot prove what a live strategy knew at market time.
+  The caller binds input rows to the source and resolves dated instruments.
+- Requests for `compare=(5, 15, 30)` require separate ArchiveBar rows for
+  each complete interval. Boundaries restart after each continuous-session
+  break. The checker recomputes open, high, low, close and summed share volume
+  from valid minutes and identifies individual mismatching fields.
+- BLOCKED covers unknown gaps, duplicates, invalid revisions, timestamp or
+  storage errors, price-grid violations and missing or inconsistent aggregates.
+  No closed window also blocks. Invalid references and malformed identifiers
+  raise ValueError. No repair, interpolation or fallback to old revisions occurs.
+- REVIEW flags any minute price at least 10% from the preceding close,
+  adjacent volume changes by a factor of at least ten in either direction,
+  three consecutive identical OHLCV bars, or a corrected invalid record.
+  These are provisional diagnostic thresholds. No comparisons cross missing
+  minutes or segment breaks. Corporate actions are outside this audit.
+- CLEAN applies only to the requested intervals and evidence at that cutoff.
+  No result authorizes trading, fills gaps or establishes provider suitability.
 
 ## M2.4.2 offline HTTPS and credential lifecycle
 
