@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.5.1 adds an offline historical quality audit. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.5.2 adds point-in-time corporate action research. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,68 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.5.2 corporate actions
+
+Run `uv run --locked pytest -q tests/test_corporate_actions.py`. This example
+uses the existing four-session synthetic lifecycle and its dated references.
+
+```python
+from trading.data.corporate_actions import Action, Rename, Shares, adjust_session
+from trading.data.synthetic import generate_lifecycle
+
+data = generate_lifecycle()
+initial, _, renamed, split, *_ = data.instruments
+day = data.sessions[0]
+raw = tuple(
+    c
+    for c in data.candles
+    if c.instrument_id == initial.instrument_id and c.context.session_id == day.session_id
+)
+events = tuple(
+    Action(
+        event_id=terms.kind,
+        instrument_id=ref.instrument_id,
+        effective_at=ref.effective_from,
+        available_at=ref.available_at,
+        provenance=ref.provenance,
+        terms=terms,
+    )
+    for ref, terms in (
+        (renamed, Rename(kind="rename", old=initial.symbol, new=renamed.symbol)),
+        (split, Shares(kind="split", new=split.split_factor, old=1)),
+    )
+)
+view = adjust_session(
+    raw,
+    source=data.source,
+    instrument=initial,
+    sessions=data.sessions,
+    session_id=day.session_id,
+    actions=events,
+    as_of=split.effective_from,
+)
+assert view.bars[0].raw.close == 200 and view.bars[0].prices[-1] == 100
+assert view.symbol_as_of == "SYNGROW"
+```
+
+- Supply the complete synthetic calendar, dated instrument for the raw session,
+  and all candle and action revisions for that stable ID. Caller-supplied event
+  completeness and official reference-close values are not independently proven.
+  The archive cutoff uses recording time. Actions require both availability
+  and an effective session open by the cutoff. Only earlier sessions adjust.
+  A corrected effective date or cancellation supersedes the old version.
+- Split and reverse ratios count total new shares per old share. Bonus ratios
+  count additional shares per old share. Multiply volume by the resulting
+  share factor and divide prices by it. A cash dividend multiplies prices by
+  (prior close − cash per share) / prior close without changing volume.
+  This research convention does not model cash payments, taxes or fills.
+- Factors, adjusted OHLC and share volumes remain exact fractions. Keep
+  the original candles for storage, execution and the M1 scanner. The action
+  list is authoritative. Never apply the instrument split marker a second time.
+  The view retains audit warnings. A blocked session, conflicting revisions,
+  missing dividend reference time or simultaneous economic actions raise.
+  A rename can coexist with one economic action. No symbol-only joins.
 
 ## M2.5.1 historical quality audit
 
