@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research. Sprints 1–3 and steps 4.1–4.7 accepted. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.2 adds an offline data pilot. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,32 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.2 synthetic pilot
+
+Run `uv run --locked pytest -q tests/test_pilot.py` for executable examples.
+
+- Use `trading.data.pilot.Observation` to pair a synthetic Candle with an
+  explicit epoch unit, start or end label, receipt time, clock uncertainty
+  and interval share volume. Preserve all revisions observed by the cutoff.
+- Supply a `Window` with the authorized synthetic source, effective instrument,
+  session and a half-open range of closed minutes in one continuous segment.
+  The caller resolves the dated reference and supplies the complete as-of
+  evidence set. A missing observation cannot establish a no-trade interval.
+- `assess(window)` revalidates the contract. Reject malformed evidence on
+  ValueError. Missing or late slots withhold the entire window. The latest
+  revision must satisfy the provisional five-second budget including clock
+  uncertainty. This conservative decision rule can exclude a later correction
+  even if the first observation arrived on time. It does not measure the
+  provider's first-publication latency. Historical replay remains unchanged.
+- One `trading.data.pilot_quota.SnapshotBudget` per simulated user counts
+  quote, LTP and OHLC attempts together over rolling second and minute
+  windows (8 and 240). Supply monotonic milliseconds and reserve again on
+  every retry. A false result means defer. Unsupported operations raise.
+  This single-owner in-memory model provides no network authorization.
+
+The pilot is opt-in and synthetic only. No broker adapter, history quota,
+credential isolation, verified provider coverage or account access is implied.
 
 ## Reproducible local development
 
