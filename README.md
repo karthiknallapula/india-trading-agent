@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.5.4 adds resumable synthetic history ingestion. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.5.5 adds historical quality reports. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,45 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.5.5 historical quality reports
+
+Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
+For an existing M2.5.4 store, substitute its directory and returned version.
+
+```sh
+uv run --locked python -m trading.data.quality_report ROOT VERSION
+uv run --locked python -m trading.data.quality_report ROOT VERSION --json
+```
+
+The CLI checks **manifest-only** coverage. It verifies the pinned manifest
+and every partition before reporting on the instrument days it contains.
+For an independent coverage check, supply the full expected request tuple.
+
+```python
+from trading.data.quality_report import candidate_report, snapshot_report
+
+# Before ingestion, group raw audit inputs by (trade_date, instrument_id).
+candidate = candidate_report(requests, rows_by_key, as_of=cutoff)
+print(candidate.markdown())
+
+# After ingestion, use the original plan to detect entirely missing sessions.
+checked = snapshot_report(root, version, expected=requests)
+print(checked.json_bytes().decode())
+```
+
+Each expected instrument day contributes its closed continuous minutes.
+Missing days count in full. Duplicate observations never fill gaps. The
+overall status is BLOCKED for any error, REVIEW for warnings alone and
+CLEAN otherwise. For independently supplied aggregate bars, pass e.g.
+`compare=(5,)` to the candidate report. A mismatch blocks the report even
+with all underlying minutes valid. Error counts describe findings, so
+several can apply to one minute. JSON preserves UTC timestamps, affected
+fields, request hashes, editions and source identity.
+
+Unexpected requests, conflicting editions and damaged stores raise an
+exception. A clean result cannot establish that the requested roster was
+complete or that historical prices were available before retrieval.
 
 ## M2.5.4 incremental history ingestion
 

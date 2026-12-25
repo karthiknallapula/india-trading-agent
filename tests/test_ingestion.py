@@ -178,3 +178,40 @@ def test_full_session_and_interrupted_partition(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
     version = save(tmp_path, reply(req, at=cutoff), plan=(req,), at=cutoff)
     assert len(query(tmp_path, version, as_of=cutoff)) == 375
+
+
+def test_snapshot_coverage_scope(tmp_path):
+    from trading.data.quality_report import snapshot_report
+
+    version = save(tmp_path, reply())
+    saved = snapshot_report(tmp_path, version)
+    assert saved.status == "CLEAN" and saved.scope == "manifest-only"
+    assert saved.version == version and version in saved.markdown()
+    checked = snapshot_report(tmp_path, version, expected=(B, A))
+    assert checked.status == "BLOCKED" and checked.scope == "expected-plan"
+    assert checked.summary()["errors"] == {"MISSING": 5}
+    assert checked.summary()["expected_minutes"] == 13
+    with pytest.raises(ValueError, match="differs"):
+        snapshot_report(tmp_path, version, expected=(A.model_copy(update={"edition": 2}),))
+    with pytest.raises(ValueError, match="differs"):
+        snapshot_report(tmp_path, version, expected=(B,))
+
+
+@pytest.mark.parametrize("name", ["part.json", "minutes.parquet", "manifest.json"])
+def test_report_rejects_corrupt_archive(tmp_path, name):
+    from trading.data.quality_report import snapshot_report
+
+    version = save(tmp_path, reply())
+    next(tmp_path.glob("*/" + name)).write_bytes(b"corrupt")
+    with pytest.raises(ValueError):
+        snapshot_report(tmp_path, version)
+
+
+def test_report_cli(tmp_path, monkeypatch, capsys):
+    from trading.data.quality_report import main
+
+    version = save(tmp_path, reply())
+    monkeypatch.setattr("sys.argv", ["quality_report", str(tmp_path), version, "--json"])
+    main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["version"] == version and report["summary"]["valid_minutes"] == 8

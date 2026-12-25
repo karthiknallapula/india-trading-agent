@@ -213,8 +213,8 @@ def ingest(
     return version
 
 
-def query(root: Path, version: str, *, as_of: datetime) -> tuple[HistoricalMinute, ...]:
-    """Read a pinned version. Retrieval is the earliest evidence of availability."""
+def _verified_snapshot(root: Path, version: str):
+    """Share the same manifest and partition verification across archive readers."""
     if not re.fullmatch("[0-9a-f]{64}", version):
         raise ValueError("Invalid version")
     _reject_redirect(root)
@@ -222,8 +222,6 @@ def query(root: Path, version: str, *, as_of: datetime) -> tuple[HistoricalMinut
     if _digest(raw) != version:
         raise ValueError("Manifest integrity mismatch")
     snapshot = Snapshot.model_validate_json(raw)
-    if as_of.utcoffset() is None:
-        raise ValueError("Expected aware query time")
     plan = _plan((p.request for p in snapshot.parts), snapshot.as_of)
     tables = []
     for req, expected in zip(plan, snapshot.parts, strict=True):
@@ -231,6 +229,14 @@ def query(root: Path, version: str, *, as_of: datetime) -> tuple[HistoricalMinut
         if part != expected:
             raise ValueError("Snapshot partition mismatch")
         tables.append(table)
+    return snapshot, tables
+
+
+def query(root: Path, version: str, *, as_of: datetime) -> tuple[HistoricalMinute, ...]:
+    """Read a pinned version. Retrieval is the earliest evidence of availability."""
+    if as_of.utcoffset() is None:
+        raise ValueError("Expected aware query time")
+    _, tables = _verified_snapshot(root, version)
     with duckdb.connect(":memory:") as db:
         db.execute("SET TimeZone='UTC'")
         db.register("minutes", pa.concat_tables(tables))
