@@ -101,7 +101,7 @@ def _invalid(bar, tick):
         except ValueError:
             yield "PRICE_STORAGE_PRECISION"
         else:
-            if not all(_on_tick(p, tick) for p in normalized):
+            if tick is not None and not all(_on_tick(p, tick) for p in normalized):
                 yield "OFF_TICK"
     if type(bar.volume) is not int or not 0 < bar.volume < 2**63:
         yield "UNVERIFIED_VOLUME"
@@ -197,8 +197,26 @@ def audit_history(
         for width in widths:
             expected.update((start + i * MINUTE, width) for i in range(0, count - width + 1, width))
 
+    return _audit_grid(
+        rows,
+        inst.instrument_id,
+        day.session_id,
+        day.open_at,
+        cutoff,
+        segments,
+        expected,
+        widths,
+        tick,
+        prov,
+    )
+
+
+def _audit_grid(
+    rows, instrument_id, session_id, opening, cutoff, segments, expected, widths, tick, prov
+):
+    """Shared slot checks. An unverified tick can never produce CLEAN status."""
     errors = []
-    warnings = []
+    warnings = [] if tick is not None else [Finding(opening, 1, "TICK_UNVERIFIED")]
     groups = defaultdict(list)
     runs = set()
     for row in rows:
@@ -209,7 +227,7 @@ def audit_history(
             runs.add((c.context.run_id, c.context.scope_id))
             if (
                 len(runs) != 1
-                or c.context.session_id != day.session_id
+                or c.context.session_id != session_id
                 or c.provenance != prov
                 or c.interval_sec % 60
             ):
@@ -232,7 +250,7 @@ def audit_history(
         if _utc(row.retrieved_at) > cutoff:
             continue
         if (
-            row.instrument_id != inst.instrument_id
+            row.instrument_id != instrument_id
             or type(row.minutes) is not int
             or row.minutes not in widths
             or type(row.revision) is not int
@@ -286,10 +304,10 @@ def audit_history(
         warnings.extend(_anomalies(slots, valid))
     for width in widths:
         if not any(w == width for _, w in expected):
-            errors.append(Finding(day.open_at, width, "NO_CLOSED_WINDOW"))
+            errors.append(Finding(opening, width, "NO_CLOSED_WINDOW"))
     return Audit(
-        inst.instrument_id,
-        day.session_id,
+        instrument_id,
+        session_id,
         cutoff,
         widths,
         sum(map(len, segments)),

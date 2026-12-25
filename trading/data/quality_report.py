@@ -81,9 +81,10 @@ class QualityReport:
         )
 
     def markdown(self):
+        title = "Upstox pilot" if self.scope == "upstox-connectivity" else "Synthetic"
         totals = self.summary()
         lines = [
-            f"# Synthetic history quality - {self.status}",
+            f"# {title} history quality - {self.status}",
             "",
             f"Scope `{self.scope}` | Cutoff `{self.sessions[0].audit.as_of.isoformat()}`",
             "",

@@ -1,16 +1,71 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.5.5 adds historical quality reports. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.4.3 adds an opt-in Windows history check. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
 Research-only foundation. NSE cash equities only, both long and eligible intraday
-short research. No F&O, broker credentials, SDK, broker calls, live orders, model
+short research. Only the opt-in M2.4.3 helper accesses credentials and market data.
+No F&O, trading SDK, live orders, model
 API, dashboard, deployment or subscriptions. All intraday datasets used during
 M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.4.3 Windows historical connectivity pilot
+
+This is a one-off private research check for a trusted Windows 11 PC. It
+requests only the five NSE cash instruments RELIANCE, INFY, HDFCBANK,
+ICICIBANK and TCS. Each GET covers one-minute history for 14–18 December
+2026 inclusive. Five assumed regular sessions of 375 minutes per instrument
+give 9,375 expected slots. The trial does not verify dated tick sizes, special
+session notices, exchange identity mappings or publication latency. Never
+use these results as permission to trade.
+
+1. In the verified feature branch checkout, run `uv sync --locked`.
+2. Generate an [Analytics Token](https://upstox.com/developer/api-documentation/analytics-token/)
+   in the Analytics tab. Only use that read-only token. The helper cannot
+   infer permissions from the token string. Avoid clipboard history and
+   synchronization. Never paste a token into a shell command, chat or file.
+3. In a local interactive PowerShell terminal run the first command below.
+   Enter the token only at the hidden prompt. This replaces the dedicated
+   Windows generic credential `IndiaTradingAgent/UpstoxAnalytics/M243`.
+   Clear the clipboard. Run the second command once. Remove the credential
+   with the third command when finished, including after an error.
+
+```powershell
+uv run --locked python -m trading.data.connectivity store
+uv run --locked python -m trading.data.connectivity run
+uv run --locked python -m trading.data.connectivity forget
+```
+
+Forgetting a credential only removes the local copy. Manage revocation at
+Upstox. Windows Credential Manager is accessible to other processes under
+the same user. Use a trusted machine and checkout. The isolated Python
+helper loads the credential without passing it to the analysis process.
+Python and TLS memory copies cannot be guaranteed erased.
+
+The helper uses the standard TLS trust store and hostname checks. It
+rejects custom CA and key log environment overrides, follows no redirects,
+and limits connection and total request time to 2 and 5 seconds. The batch
+has a 35-second subprocess deadline. It stops on HTTP errors and never
+retries. The local SQLite reservation under
+`%LOCALAPPDATA%\IndiaTradingAgent` blocks another batch for 31 minutes
+even after interruption. Use one PC with an accurate clock and no other
+API clients. If quota state is unknown, wait 31 minutes before starting.
+Never delete quota state to force a retry.
+
+A complete response still yields REVIEW for unverified ticks. BLOCKED
+(exit 2) indicates quality errors. Transport or parsing failure exits
+without publishing a report. Keep all output private. Raw candles stay
+in process memory and are excluded from the synthetic store. No account,
+portfolio, order, streaming or subscription operation is implemented here.
+
+Offline checks: `uv run --locked pytest -q tests/test_connectivity.py`.
+Windows CI exercises a unique disposable test credential with dummy bytes.
+See [API usage](https://upstox.com/developer/api-documentation/api-usage-policy/)
+and [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/).
 
 ## M2.5.5 historical quality reports
 
@@ -263,7 +318,7 @@ as soon as the server contexts load them.
 
 This rehearsal cannot accept a real broker token. Actual secret-store access,
 process isolation, live certificate trust, network timeouts, signed WebSocket
-hosts and persistent quota recovery remain unverified. Live access is disabled.
+hosts and persistent quota recovery are outside that rehearsal. See M2.4.3 for the historical pilot.
 See the [Python SSL reference](https://docs.python.org/3.12/library/ssl.html).
 
 ## M2.4.1 offline client
