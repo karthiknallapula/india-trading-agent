@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.5.3 adds historical universe reconstruction. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.5.4 adds resumable synthetic history ingestion. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,37 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.5.4 incremental history ingestion
+
+Run `uv run --locked pytest -q tests/test_ingestion.py` for scripted examples,
+including a 375-minute session and recovery after an interrupted write.
+
+Use `trading.data.ingestion.Request(source=..., instrument=..., session=...)`
+for each closed synthetic instrument day. Pass the **entire desired set** to
+`ingest(root, requests, client, as_of=cutoff, now_ms=tick)` with a dedicated
+directory under `data/`. The offline MockClient needs one scripted history
+reply per missing day, sorted by date then stable instrument ID. Every read
+uses the same simulated tick for that call. On deferral, advance the clock
+and resubmit the plan with the same client and budget. Never reset a stopped
+client to force a retry. The caller owns restart quarantine and quota state.
+
+Each clean M2.5.1 session becomes an immutable Parquet checkpoint after an
+exact read-back. Gaps, warnings and failed requests stop the run. A retry
+verifies existing checkpoints and fetches only missing ones. A changed
+source or reference creates a separate checkpoint. Increment the request's
+`edition` to fetch a correction under identical references. An unchanged
+request deliberately reuses its first verified response.
+
+Keep the returned SHA-256 version to pin the complete manifest, including
+its cutoff. Use `query(root, version, as_of=when)` to verify all parts and
+filter the verified Arrow tables in DuckDB by retrieval time. This cannot
+establish earlier market availability. Older versions remain readable.
+
+Use a trusted local filesystem and one writer. Directory renames isolate
+interrupted writes. Power-loss durability, malicious replacement, remote
+downloads and large-scale streaming queries are outside this rehearsal.
+Queries materialize the selected snapshot in memory.
 
 ## M2.5.3 historical membership and survivorship checks
 
@@ -1055,7 +1086,7 @@ Windows file symlinks separately depend on privileges.
 
 The offline store assumes trusted ancestors above the supplied root and
 a stable local filesystem during verification and use. Concurrent path
-replacement is outside this guarantee. Archive ingestion is deferred to M2.
+replacement is outside this guarantee. The M2.5.4 archive uses a separate store.
 
 ## Sprint 4.6 — Trusted strategy rules (R20)
 
