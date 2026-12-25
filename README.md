@@ -1,6 +1,6 @@
 # India Trading Agent
 
-Private personal-trading research project. M1 offline research accepted. M2.5.2 adds point-in-time corporate action research. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
+Private personal-trading research project. M1 offline research accepted. M2.5.3 adds historical universe reconstruction. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
 ## Safety boundary
 
@@ -11,6 +11,48 @@ M1 are synthetic. Permitted public daily/reference datasets require documented
 rights and provenance; no public data connector is implemented.
 
 The project master document is the authoritative decision and review record.
+
+## M2.5.3 historical membership and survivorship checks
+
+Run `uv run --locked pytest -q tests/test_universe.py`. The reference-only
+audit takes one synthetic continuous-session decision time. It never requires
+a price row or a current instrument list.
+
+```python
+from trading.data.synthetic import generate_lifecycle
+from trading.data.universe import audit_selection, compare_rosters, reconstruct
+from trading.domain import Direction
+
+data = generate_lifecycle()
+first, last = data.sessions[0], data.sessions[-1]
+early = reconstruct(data, first.session_id, first.open_at)
+late = reconstruct(data, last.session_id, last.open_at)
+diff = compare_rosters(early, late)
+assert diff.reused == (("SYNBETA", "syn:BETA", "syn:GAMMA"),)
+test = audit_selection(early, Direction.LONG, late.eligible(Direction.LONG))
+assert test.missing == ("syn:BETA",) and test.unexpected == ("syn:GAMMA",)
+```
+
+- Supply dated instruments, permissions and any TradingChange notices from a
+  trusted complete fixture. A first effective reference can predate the sample.
+  It represents the earliest supplied listing evidence, not a verified IPO date.
+  Both availability and effectiveness must hold at each decision. For a given
+  effective boundary the latest known publication wins. Newer expired facts
+  cannot revive older permissions.
+- Membership retains suspended stocks. Delisted instruments remain in the
+  historical record. Only the lifecycle fixture defines INACTIVE as delisted.
+  Other inactive or expired references are unresolved. Supply explicit notices
+  for suspensions, resumptions and terminal delistings.
+- Check the opening and current states before allowing research in each
+  direction. Respect the existing EQ, split-boundary and short-screen rules.
+  A stock suspended at open must wait for a subsequent eligible open.
+- audit_selection checks the full directional research set before ranking,
+  watchlist capacity and price-quality filters. Missing evidence and unknown
+  permissions prevent a clean match. compare_rosters is retrospective only.
+  Never feed its later roster into an earlier decision.
+- This standalone audit does not change the scanner or authorize trading.
+  A company absent from all supplied references cannot be recovered. Verify
+  coverage against independent dated records before real-data research.
 
 ## M2.5.2 corporate actions
 
