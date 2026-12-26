@@ -585,3 +585,30 @@ def test_partial_residual_stress_uses_current_band(tmp_path, feed, monkeypatch):
             assert verify(s, balance)[1] == expected
     finally:
         s.close()
+
+
+def test_cross_symbol_change_requires_fresh_decision(tmp_path):
+    from trading.domain.reference import Eligibility
+
+    data = generate_session()
+    start = data.sessions[-1].open_at
+    change = start + timedelta(minutes=3, seconds=3)
+    revoked = data.eligibility[0].model_copy(
+        update=dict(available_at=change, effective_from=change, short=Eligibility.INELIGIBLE)
+    )
+    data = replace(data, eligibility=(*data.eligibility, revoked))
+    feed = FrozenFeed(publish_dataset(tmp_path / "data", data))
+    s = Session(tmp_path / "run", feed, paired(feed, COMMIT))
+    try:
+        s.play(until=change)
+        records = s.j.db.execute("SELECT proposal,verdict FROM decisions").fetchall()
+        assert {json.loads(p)["instrument_id"]: json.loads(v)["reason"] for p, v in records} == {
+            "syn:ALPHA": "ENTRY_BLOCKED",
+            "syn:BETA": "SCREEN_CHANGED",
+        }
+        assert not s.j.db.execute("SELECT 1 FROM outbox").fetchone()
+        assert not s.j.db.execute("SELECT 1 FROM claims").fetchone()
+        s.play(until=change + timedelta(minutes=1))
+        assert [o.instrument_id for _, o in s.j.orders(purpose="ENTRY")] == ["syn:BETA"]
+    finally:
+        s.close()

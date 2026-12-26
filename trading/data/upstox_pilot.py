@@ -1,8 +1,8 @@
 """Upstox-shaped fixtures only. No credentials, network transport or order operations."""
 
 import re
-from collections import deque
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -11,6 +11,7 @@ from trading.domain import Candle, Provenance, QualityFlag, ReplayContext
 from trading.domain.common import Identifier, Model, PositiveCount, Price, UtcTimestamp
 
 from .pilot import EPOCH, MINUTE, Observation
+from .pilot_quota import RollingBudget
 
 # Symbolic operations only. There is deliberately no URL or arbitrary parameter input.
 BATCH_LIMITS = {"full_quote": 500, "minute_history": 1, "minute_intraday": 1}
@@ -18,11 +19,10 @@ LIMITS = ((1000, 50), (60_000, 500), (1_800_000, 2000))
 
 
 class ReadBudget:
-    """Single owner per simulated user. Reserve again on each retry."""
+    """Isolated in memory unless callers share a simulated user's state_path and clock."""
 
-    def __init__(self):
-        self._last = -1
-        self._times: deque[int] = deque()
+    def __init__(self, *, state_path: Path | None = None):
+        self._budget = RollingBudget(LIMITS, state_path)
 
     def reserve(self, method: str, operation: str, keys: int, now_ms: int) -> bool:
         if (
@@ -34,16 +34,7 @@ class ReadBudget:
             raise ValueError("Outside pilot read scope")
         if type(keys) is not int or not 1 <= keys <= BATCH_LIMITS[operation]:
             raise ValueError("Invalid instrument count")
-        if type(now_ms) is not int or now_ms < 0 or now_ms < self._last:
-            raise ValueError("Expected nondecreasing monotonic milliseconds")
-        self._last = now_ms
-        while self._times and self._times[0] <= now_ms - LIMITS[-1][0]:
-            self._times.popleft()
-        for duration, limit in LIMITS:
-            if len(self._times) >= limit and self._times[-limit] > now_ms - duration:
-                return False
-        self._times.append(now_ms)
-        return True
+        return self._budget.reserve(now_ms)
 
 
 class Socket(Model):

@@ -458,6 +458,27 @@ process isolation, live certificate trust, network timeouts, signed WebSocket
 hosts and persistent quota recovery are outside that rehearsal. See M2.4.3 for the historical pilot.
 See the [Python SSL reference](https://docs.python.org/3.12/library/ssl.html).
 
+## RC-3.15 simulated quota scope (AUD-22)
+
+For a simulation spanning clients or processes, pass the same dedicated
+local file to every budget for one simulated user and profile. For example,
+use `ReadBudget(state_path=Path("data/upstox-demo.sqlite"))` with each
+`MockClient`. Use a separate file for `SnapshotBudget`. The parent directory
+must exist. Without a path, each instance models an independent user in
+memory. Two independent read budgets can admit 100 attempts in one second.
+
+SQLite serializes reservations and stores the rolling attempt times and last
+observed simulation tick, including deferred ticks. Resume on the same
+nondecreasing millisecond timeline. A new path starts an empty simulation.
+Stop on storage errors or lost state. Never switch files to retry. Script
+progress, retry delays and restart quarantine remain the caller's responsibility.
+
+The Windows historical reader uses its own local `pilot.sqlite` and reserves
+one five-request batch for 31 minutes before connecting. It cannot coordinate
+other devices or API clients. Keep the simulation files separate. Run
+`uv run --locked pytest -q tests/test_pilot_quota.py tests/test_connectivity.py`
+to check both mechanisms offline.
+
 ## M2.4.1 offline client
 
 Run `uv run --locked pytest -q tests/test_upstox_mock.py` without credentials.
@@ -480,7 +501,8 @@ how the mock intraday response passes through M2.3 and M2.2 to a synthetic candl
 - Redirects are never followed. 401, 403 and 429 stop the script. A simulated
   timeout over 5 seconds or a server error requires an explicit retry after
   a one-second pause following the response. Every retry counts. Call restart
-  to model 30 minutes of quarantine. State is in memory only.
+  to model 30 minutes of quarantine. Script and quarantine state stay in memory.
+  Only the optional shared request budget persists across clients.
 - MockFeed accepts only single-use fixture codes on feed.invalid and checks
   subscription capacity. It does not request, resolve or connect to a socket.
   A new process needs a separate restart policy and fresh authorization.
@@ -503,7 +525,7 @@ credentials or live execution path. All examples use fictional securities.
   It accepts only GET full_quote (1–500 keys), minute_history and
   minute_intraday (one each). A false result means defer. Invalid inputs raise.
   Sliding caps are 50/s, 500/min and 2,000/30 min. Reserve operational headroom
-  before a real trial. A restart loses the simulated counters.
+  before a real trial. The default in-memory counters reset on restart.
 - Subscriptions validates the proposed total state, including pending keys.
   At most two sockets share 5,000 LTPC or 2,000 Full keys. Mixed use reduces
   those caps to 2,000 and 1,500 respectively. Count old subscriptions until
@@ -551,7 +573,7 @@ Run `uv run --locked pytest -q tests/test_pilot.py` for executable examples.
   quote, LTP and OHLC attempts together over rolling second and minute
   windows (8 and 240). Supply monotonic milliseconds and reserve again on
   every retry. A false result means defer. Unsupported operations raise.
-  This single-owner in-memory model provides no network authorization.
+  The default counters are per instance. Neither mode authorizes network access.
 
 The pilot is opt-in and synthetic only. No broker adapter, history quota,
 credential isolation, verified provider coverage or account access is implied.
@@ -1135,6 +1157,16 @@ Open-position stress conservatively uses the adverse band until coverage
 verification is integrated. Automated position sizing, protection monitoring
 and liquidation actions belong to Step 3.5. News and filings remain optional
 timestamped research inputs. The synthetic RSI fixture does not consume them.
+
+### RC-3.15 screen changes at activation (AUD-19)
+
+Keep the whole-screen check for the current strategy. Its decision key binds
+the shared ranking, watchlist, eligibility and reservations. A change in
+another instrument can affect which entries get scarce slots. If the screen
+key changes, discard the old candidate even when its own rank is unchanged.
+An otherwise eligible candidate receives `SCREEN_CHANGED` and consumes no
+signal claim. Re-evaluate on the next scheduled tick. This may miss a short
+opportunity. Independent protection and mandatory exits remain active.
 
 ### RC-3.14 replay activation (AUD-18 and AUD-20)
 

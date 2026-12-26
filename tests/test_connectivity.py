@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import os
+import sqlite3
 import ssl
 import sys
 import uuid
@@ -67,6 +68,19 @@ def test_fixed_routes():
         )
     with pytest.raises(KeyError):
         reader._path("/v2/orders")
+
+
+def test_reader_reservation_fails_closed_under_contention(tmp_path):
+    path = tmp_path / "pilot.sqlite"
+    owner = sqlite3.connect(path)
+    try:
+        owner.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            reader._reserve(path, 100)
+    finally:
+        owner.close()
+    assert reader._reserve(path, 100)
+    assert not reader._reserve(path, 101)
 
 
 def test_restart_reservation(tmp_path):

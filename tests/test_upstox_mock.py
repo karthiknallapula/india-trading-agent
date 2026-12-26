@@ -294,3 +294,14 @@ def test_restart_cannot_backdate_quarantine():
     with pytest.raises(MockError, match="DEFER"):
         api.intraday(KEY, 3_800_000)
     assert api.intraday(KEY, 3_800_001)
+
+
+def test_fresh_mock_client_obeys_shared_budget(tmp_path):
+    path = tmp_path / "mock.sqlite"
+    first = ReadBudget(state_path=path)
+    for _ in range(50):
+        assert first.reserve("GET", "full_quote", 1, 0)
+    api = MockClient((OK,), budget=ReadBudget(state_path=path))
+    with pytest.raises(MockError, match="DEFER"):
+        api.intraday(KEY, 999)
+    assert api.intraday(KEY, 1000)
