@@ -16,6 +16,8 @@ from .stores import atomic, stamp
 from .venue_store import VenueStore, guard
 
 DDL = """
+CREATE TABLE IF NOT EXISTS working_reports(
+ intent TEXT PRIMARY KEY REFERENCES orders(intent),due TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS closes(instrument TEXT,start TEXT,price TEXT,
  PRIMARY KEY(instrument,start));
 CREATE TABLE IF NOT EXISTS active(intent TEXT PRIMARY KEY REFERENCES orders(intent),
@@ -31,12 +33,20 @@ PRIORITY = {"PROTECT": 0, "REDUCE": 1, "ENTRY": 2}
 
 
 class Exchange(VenueStore):
-    def __init__(self, db, clock, *, market):
+    def __init__(self, db, clock, *, market, working_delay_us=0):
         super().__init__(db, clock)
         self.market = market
+        self.working_delay_us = working_delay_us
         self.session = market.session
         self.close = final_close(self.session)
         self.db.executescript(DDL)
+
+    def working_reports(self, at):
+        """Replay only published stop confirmations. Receivers deduplicate by intent."""
+        return self.db.execute(
+            "SELECT intent,due FROM working_reports WHERE due<=? ORDER BY due,intent",
+            (stamp(at),),
+        )
 
     def record_fill(self, *args, **kwargs):
         raise RuntimeError("Use settle for matched orders")
@@ -63,6 +73,9 @@ class Exchange(VenueStore):
 
     def on_accept(self, o, at):
         working = self.clock.lifecycle(at).working
+        if o.purpose == "PROTECT":
+            due = working + timedelta(microseconds=self.working_delay_us)
+            self.db.execute("INSERT INTO working_reports VALUES(?,?)", (o.intent_id, stamp(due)))
         lower = max(working, dict(self.market.first_starts).get(o.intent_id, working))
         start = first_bar(self.session, lower)
         self.db.execute(
@@ -165,10 +178,12 @@ class Exchange(VenueStore):
                     "UPDATE active SET next_bar=? WHERE intent=?",
                     (stamp(following) if following else None, i),
                 )
-                if band is None:
-                    if o.purpose != "ENTRY":
-                        qualified = True
-                    continue
+                if o.purpose in ("PROTECT", "REDUCE") and quality not in (
+                    "VALID",
+                    "ZERO_VOLUME",
+                    "HALTED",
+                ):
+                    qualified = True
                 if quality != "VALID" or not aligned(o.limit, band.tick):
                     continue
                 if o.trigger is not None and not r["trigger_end"]:
@@ -289,7 +304,9 @@ class Exchange(VenueStore):
 class Replay(Journal):
     """Journal plus a matched venue. Use one pair per frozen market profile."""
 
-    def __init__(self, root, experiment, manifest, clock, start, market, **opts):
+    def __init__(
+        self, root, experiment, manifest, clock, start, market, *, working_delay_us=0, **opts
+    ):
         self.market = Market.model_validate(market)
         super().__init__(
             root,
@@ -297,7 +314,7 @@ class Replay(Journal):
             h("matched-v1", manifest, self.market),
             clock,
             start,
-            venue_factory=partial(Exchange, market=self.market),
+            venue_factory=partial(Exchange, market=self.market, working_delay_us=working_delay_us),
             **opts,
         )
 
@@ -435,7 +452,12 @@ class Replay(Journal):
             )
             self.incident(symbol, "UNKNOWN_BAND", r["quality"] == "UNRESOLVED_BAND")
             if r["qualified"]:
-                self.once(h("qualified", symbol), symbol, "QUALIFIED_UNRESOLVED_BAND")
+                reason = (
+                    "QUALIFIED_UNRESOLVED_BAND"
+                    if r["quality"] == "UNRESOLVED_BAND"
+                    else "QUALIFIED_EXIT_DATA"
+                )
+                self.once(h("qualified", symbol, reason), symbol, reason)
         for r in db.execute(
             """SELECT * FROM active JOIN orders USING(intent)
             WHERE trigger_due<=? ORDER BY trigger_due,intent""",

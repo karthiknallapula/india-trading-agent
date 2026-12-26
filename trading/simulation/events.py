@@ -154,15 +154,28 @@ def recovery_only(
     return reconcile_only and same_instant and cleared and not affected_work
 
 
+class MissedExit(Model):
+    instrument: Identifier
+    start: UtcTimestamp
+    quality: Identifier
+
+
 class Final(Model):
     kind: Literal["FINAL"]
-    result: Literal["COMPLETE", "QUALIFIED_UNRESOLVED_BAND", "INCOMPLETE_CRITICAL"]
+    result: Literal[
+        "COMPLETE", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"
+    ]
+    missed_exits: tuple[MissedExit, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     evidence: tuple[Sha256, ...]
     unresolved: Count
     stress: Finite | None
 
     @model_validator(mode="after")
     def status(self):
+        if self.result == "QUALIFIED_EXIT_DATA" and not self.missed_exits:
+            raise ValueError("Missing exit evidence")
+        if self.missed_exits and self.result not in ("QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"):
+            raise ValueError("Unreported missed exit")
         if self.unresolved and self.result != "INCOMPLETE_CRITICAL":
             raise ValueError("Open exposure")
         return self

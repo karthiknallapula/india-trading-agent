@@ -465,3 +465,29 @@ def test_unorderable_revision_cannot_authorize_fallback(revision):
 def test_invalid_candle_does_not_hide_unknown_band():
     m = market(bands=())
     assert m.evidence(A, at(60), at(122), [bar(60, vol=-1)])[2:] == ("UNRESOLVED_BAND", 0)
+
+
+@pytest.mark.parametrize(
+    "quality", ["SUSPECT", "INCOMPLETE", "CONFLICT", "INVALID_PRICE", "INVALID_CANDLE", "HALTED"]
+)
+def test_stop_evaluation_qualifies_only_uncertain_minutes(tmp_path, quality):
+    m = market()
+    if quality == "HALTED":
+        m = market(bands=(B, B.model_copy(update={"effective": at(180), "trading": False})))
+    with replay(tmp_path, m) as j:
+        send(j, 2)
+        step(j, bar(60))
+        j.dispatch(children(j)[0])
+        rows = {
+            "SUSPECT": [bar(180, quality_flags=(QualityFlag.SUSPECT,))],
+            "INCOMPLETE": [bar(180, is_complete=False)],
+            "CONFLICT": [bar(180), bar(180, vol=7)],
+            "INVALID_PRICE": [bar(180, low=D("99.01"))],
+            "INVALID_CANDLE": [bar(180, vol=-1)],
+            "HALTED": [bar(180)],
+        }[quality]
+        j.advance(at(242))
+        assert j.settle(A, at(180), rows) == (quality, 0)
+        kinds = {r[0] for r in j.db.execute("SELECT kind FROM observed")}
+        assert ("QUALIFIED_EXIT_DATA" in kinds) == (quality != "HALTED")
+        assert j.position(A) == 2

@@ -18,6 +18,7 @@ from .run import cancel_id, client_ref, h, reduce_id
 from .stores import stamp
 
 SCHEMA = """
+CREATE TABLE working_receipts(intent TEXT PRIMARY KEY,reported TEXT NOT NULL);
 CREATE TABLE safety(symbol TEXT PRIMARY KEY,episode TEXT,reason TEXT,prior TEXT,
  normal INTEGER DEFAULT 0,deadline INTEGER DEFAULT 0,active TEXT);
 CREATE TABLE cover(intent TEXT PRIMARY KEY,symbol TEXT,trade TEXT,filled_at TEXT,
@@ -40,11 +41,12 @@ class GuardedReplay(FundedReplay):
         super().__init__(
             root,
             experiment,
-            h("guard-v1", manifest, self.limits),
+            h("guard-v2", manifest, self.limits),
             clock,
             start,
             market,
             policy,
+            working_delay_us=self.limits.working_delay_us,
             **opts,
         )
 
@@ -403,6 +405,17 @@ class GuardedReplay(FundedReplay):
                 )
         return ok
 
+    def observe(self):
+        super().observe()
+        self.receive_working()
+
+    def receive_working(self):
+        for report in self.venue.working_reports(self.now):
+            self.db.execute(
+                "INSERT OR IGNORE INTO working_receipts VALUES(?,?)",
+                (report["intent"], report["due"]),
+            )
+
     def verified_limit(self, lot):
         r = self.db.execute(
             """SELECT o.* FROM outbox o JOIN cover c ON c.intent=o.intent
@@ -410,7 +423,13 @@ class GuardedReplay(FundedReplay):
             AND o.status='ACCEPTED' AND o.reserved>=?""",
             (lot.trade, abs(lot.quantity)),
         ).fetchone()
-        return decode(r).limit if r else None
+        if not r:
+            return None
+        stop = decode(r)
+        mark, fresh = self.mark_for(stop.instrument_id)
+        if not fresh or (mark <= stop.trigger if lot.quantity > 0 else mark >= stop.trigger):
+            return None
+        return stop.limit
 
     def request_exit(self, symbol, reason):
         if reason not in ("DEADLINE", "PROTECT", "STRATEGY"):
@@ -482,15 +501,15 @@ class GuardedReplay(FundedReplay):
             start = first_bar(self.market.session, lower)
             match = first_bar(self.market.session, start + MIN) if start else None
             deadline = working + timedelta(microseconds=self.clock.max_delivery_us)
-            # A sparse monitor pass may cross both the deadline and delivery.
-            # Compare the simulated delivery time before granting protection.
-            due = working + timedelta(microseconds=self.limits.working_delay_us)
-            overdue = deadline < self.now and due > deadline
-            if self.now >= due:
-                if overdue:
+            receipt = self.db.execute(
+                "SELECT reported FROM working_receipts WHERE intent=?", (i,)
+            ).fetchone()
+            overdue = self.now > deadline and (not receipt or receipt[0] > stamp(deadline))
+            if receipt:
+                if overdue or receipt[0] < v["working"]:
                     status = "UNKNOWN"
                 else:
-                    verified = stamp(due)
+                    verified = receipt[0]
                     status = "VERIFIED"
             if self.db.execute("SELECT 1 FROM observed WHERE id=?", (h("trigger", i),)).fetchone():
                 status = "TRIGGERED"
@@ -580,6 +599,10 @@ class GuardedReplay(FundedReplay):
                         self.incident(symbol, "COVERAGE_FAILURE")
                     self.request_exit(symbol, "PROTECT")
                     continue
+                if self.clock.order_us == 0:
+                    # A just-dispatched stop can publish in this same monitor pass.
+                    with self.write():
+                        self.receive_working()
             status = self.update_cover(r, o)
             if status == "TRIGGERED":
                 trigger = self.venue.db.execute(
@@ -750,19 +773,30 @@ class GuardedReplay(FundedReplay):
             if self.now >= flat:
                 self.request_exit(symbol, "DEADLINE")
             state = self.state_for(symbol)
-            if (
-                symbol in revoked
-                or self.band(symbol) is None
+            cancel_entries = (
+                self.band(symbol) is None
                 or self.now >= entry_cut
                 or self.halted(symbol)
                 or (state and state["reason"] and self.position(symbol))
-            ):
-                for r, o in self.orders(symbol, "ENTRY"):
-                    if r["status"] == "ACCEPTED" and self.capacity():
-                        self.cancel_order(o)
-                    elif r["status"] == "READY":
-                        with self.write():
-                            self.finish(o, "NOT_ACCEPTED")
+            )
+            for r, o in self.orders(symbol, "ENTRY"):
+                # Remember withdrawal per intent so a rate-limited cancellation
+                # is retried even between scans, without blocking later entries.
+                key = h("eligibility-revoked", o.intent_id)
+                if symbol in revoked:
+                    with self.write():
+                        if self.once(key, symbol, "ENTRY_ELIGIBILITY_REVOKED"):
+                            self.log(symbol, "ENTRY_ELIGIBILITY_REVOKED")
+                if (
+                    not cancel_entries
+                    and not self.db.execute("SELECT 1 FROM observed WHERE id=?", (key,)).fetchone()
+                ):
+                    continue
+                if r["status"] == "ACCEPTED" and self.capacity():
+                    self.cancel_order(o)
+                elif r["status"] == "READY":
+                    with self.write():
+                        self.finish(o, "NOT_ACCEPTED")
             self.exit(symbol)
         return plan
 

@@ -275,3 +275,71 @@ def test_working_timeout_precedes_late_delivery(tmp_path, feed):
         assert s.j.db.execute("SELECT 1 FROM observed WHERE kind='COVERAGE_FAILURE'").fetchone()
     finally:
         s.close()
+
+
+def test_intraday_revocation_cancels_only_forbidden_entry(tmp_path):
+    from trading.domain.reference import Eligibility
+    from trading.simulation.stores import stamp
+
+    data = generate_session()
+    start = data.sessions[-1].open_at
+    change = start + timedelta(seconds=210)
+    revoked = data.eligibility[0].model_copy(
+        update=dict(available_at=change, effective_from=change, short=Eligibility.INELIGIBLE)
+    )
+    data = replace(data, eligibility=(*data.eligibility, revoked))
+    feed = FrozenFeed(publish_dataset(tmp_path / "data", data))
+    s = Session(tmp_path / "run", feed, paired(feed, COMMIT))
+    try:
+        report = s.play()
+        assert report["result"] == "COMPLETE"
+        assert report["trades"] == 2
+        assert s.j.db.execute(
+            "SELECT at FROM control_log WHERE symbol='syn:ALPHA' "
+            "AND reason='ENTRY_ELIGIBILITY_REVOKED'"
+        ).fetchone()[0] == stamp(start + timedelta(seconds=242))
+        order = s.j.venue.db.execute(
+            """SELECT cancel_at,filled FROM orders
+            WHERE json_extract(body,'$.instrument_id')='syn:ALPHA'"""
+        ).fetchone()
+        assert tuple(order) == (stamp(start + timedelta(seconds=243)), 0)
+        assert {
+            record.instrument
+            for record in map(parse_line, s.j.stores.lines())
+            if record.payload.kind == "FILL"
+        } == {"syn:BETA"}
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("minute,missing", [(10, True), (10, False), (15, True)])
+def test_exit_slot_quality_in_final(tmp_path, minute, missing):
+    # At minute 10 the stop is working. At minute 15 the deadline reduction is due.
+    data = generate_session()
+    start = data.sessions[-1].open_at + timedelta(minutes=minute)
+    rows = []
+    for c in data.candles:
+        if c.instrument_id == "syn:ALPHA" and c.start_at == start:
+            if missing:
+                continue
+            c = c.model_copy(update={"volume": 0})
+        rows.append(c)
+    feed = FrozenFeed(publish_dataset(tmp_path / "data", replace(data, candles=tuple(rows))))
+    s = Session(tmp_path / "run", feed, paired(feed, COMMIT))
+    try:
+        report = s.play()
+        final = parse_line(list(s.j.stores.lines())[-1]).payload
+        assert (
+            final.result == report["result"] == ("QUALIFIED_EXIT_DATA" if missing else "COMPLETE")
+        )
+        assert not report["open"]
+        if missing:
+            expected = dict(
+                schema_version=1, instrument="syn:ALPHA", start=start, quality="MISSING"
+            )
+            assert report["missed_exits"] == [expected]
+            assert final.missed_exits[0].model_dump() == expected
+        else:
+            assert not final.missed_exits
+    finally:
+        s.close()

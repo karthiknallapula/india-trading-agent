@@ -616,3 +616,50 @@ def test_invalid_anchor_is_vetoed_before_hashing():
     )
     with pytest.raises(Veto, match="INVALID_ANCHOR"):
         anchor(market(), snapshot, bar(60, quality_flags=None), 3)
+
+
+@pytest.mark.parametrize(
+    "short,close", [(False, "97"), (False, "98.95"), (True, "103"), (True, "101.05")]
+)
+def test_crossed_stop_uses_band_even_when_verified(tmp_path, short, close):
+    with replay(tmp_path, p=policy(gap_ticks=1, daily_cap=D(11))) as j:
+        send(j, 1, short=short)
+        step(j, bar(60))
+        tick(j, 123)
+        step(j, bar(120, ("100", "103", "97", close)))
+        assert j.coverage(A)["VERIFIED"] == 1
+        b = j.balance()
+        assert b.stress == abs(D(close) - D(110 if short else 90))
+        assert not b.permits(j.policy, D(2))
+
+
+def test_missing_working_report_never_grants_credit(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 1)
+        step(j, bar(60))
+        j.venue.db.execute("DELETE FROM working_reports")
+        tick(j, 123)
+        assert j.coverage(A)["PENDING"] == 1
+        assert j.balance().stress == 10
+        tick(j, 184)
+        assert "COVERAGE_FAILURE" in status(j)
+        assert j.coverage(A)["VERIFIED"] == 0
+
+
+def test_revocation_retried_after_write_limit(tmp_path):
+    with replay(tmp_path, writes_per_second=1) as j:
+        send(j, 2)
+        j.monitor(revoked=(A,))
+        assert not j.cancelled(ENTRY)
+        tick(j, 1)
+        assert j.cancelled(ENTRY)
+        assert j.position(A) == 0
+
+
+def test_immediate_stop_report_observed_in_dispatch_pass(tmp_path):
+    with replay(tmp_path, clock=Clock(order_us=0)) as j:
+        j.advance(at(1))
+        send(j, 1)
+        step(j, bar(60))
+        assert j.coverage(A)["VERIFIED"] == 1
+        assert j.db.execute("SELECT reported FROM working_receipts").fetchone()[0] == stamp(j.now)

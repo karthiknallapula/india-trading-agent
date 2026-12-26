@@ -264,16 +264,24 @@ class Session:
     def next_at(self):
         times = set(self.calendar)
         j = self.j
+        # Schedule the timeout independently of delivery, even if the report is lost.
+        pending = {
+            row[0]
+            for row in j.db.execute(
+                """SELECT intent FROM cover LEFT JOIN working_receipts USING(intent)
+                WHERE reported IS NULL AND status='PENDING'"""
+            )
+        }
         for r in j.venue.db.execute(
-            "SELECT working,cancel_at,terminal_after FROM orders WHERE sealed=0"
+            "SELECT intent,working,cancel_at,terminal_after FROM orders WHERE sealed=0"
         ):
-            times.update(datetime.fromisoformat(t) for t in r if t)
-            working = datetime.fromisoformat(r["working"])
-            times.add(working + US * j.limits.working_delay_us)
-            if j.limits.working_delay_us > j.clock.max_delivery_us:
+            times.update(datetime.fromisoformat(t) for t in r[1:] if t)
+            if r["intent"] in pending:
+                working = datetime.fromisoformat(r["working"])
                 times.add(working + US * (j.clock.max_delivery_us + 1))
         for db, sql in (
             (j.db, "SELECT due FROM activations"),
+            (j.venue.db, "SELECT due FROM working_reports"),
             (j.venue.db, "SELECT due FROM deliveries WHERE acknowledged=0"),
             (j.venue.db, "SELECT trigger_due FROM active WHERE trigger_due IS NOT NULL"),
         ):
@@ -324,6 +332,15 @@ class Session:
                 j.db.execute("DELETE FROM activations")
             j.monitor()
             return None
+        allowed = {row.instrument_id: row.directions for row in report.rows}
+        revoked = {
+            order.instrument_id
+            for _, order in j.orders(purpose="ENTRY")
+            if (Direction.LONG if order.side == "BUY" else Direction.SHORT)
+            not in allowed.get(order.instrument_id, ())
+        }
+        if revoked:
+            j.monitor(revoked=revoked)
         return report, snapshots
 
     def decide(self):

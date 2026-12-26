@@ -2,6 +2,8 @@
 
 Private personal-trading research project. M1 offline research accepted. M2.4.3 adds an opt-in Windows history check. See the [Sprint 4.8 exit review](docs/m1-exit.md) for evidence, limitations and reproduction steps.
 
+See the [RC-3.4 audit follow-up](docs/rc-3.4.md) for revised stop risk, exit data quality, eligibility cancellation and checkpoint compatibility.
+
 ## Safety boundary
 
 Research-only foundation. NSE cash equities only, both long and eligible intraday
@@ -498,13 +500,14 @@ separate future work.
 - `trading/domain/`: immutable versioned models and validation.
 - `trading/data/`: seed-based fixtures, cross-record validation, manifest
   verification, partitioned Parquet and DuckDB queries.
-- `trading/research/`: offline replay, virtual clock and simulator (pending).
+- `trading/research/`: indicators, point-in-time scans and strategy decisions.
+- `trading/simulation/`: virtual clock, synthetic exchange, risk, journal and accounting.
 - `tests/`: unit, property-based and integration checks.
 - `config/replay/`, `fixtures/synthetic/`: future versioned synthetic research inputs.
 
 Use validated constructors at data boundaries; Pydantic model_construct and
-model_copy(update=...) are not validation boundaries. No strategy, risk
-engine, live adapter, execution, API or web application has been implemented.
+model_copy(update=...) are not validation boundaries. The implemented strategy and risk
+engine run offline against a synthetic venue.
 
 ### Extended indicator fixtures
 
@@ -761,8 +764,8 @@ Create one EntryAttempts instance per single-writer replay. Call
 `attempts.claim(scope, candidate)` after independent validity and risk checks
 at the entry-attempt boundary. A false result suppresses a duplicate even
 after the first attempt expired. Keep the same scope for the entire experiment.
-Exits bypass the entry guard. Claims are in memory only. Persistent atomic
-reservation and recovery belong to the future ledger. No execution is wired.
+Exits bypass the entry guard. EntryAttempts stores claims in memory. The integrated
+simulator persists claims and reservations in its SQLite journal.
 
 ### RC-2 scheduled synthetic replay
 
@@ -835,7 +838,7 @@ the implementation and the main regression tests.
 | Activation and replay | research/timing.py | ReplayClock.decisions, ReplayClock.authorize | test_strategy.py, test_pipeline.py |
 
 The reference rule exercises long, short and exit paths on fictional data.
-Sprint 3 still needs to connect the activation and duplicate checks to durable
+The Sprint 3 simulator connects activation and duplicate checks to durable
 order state, simulated fills, costs and accounting.
 
 ## Sprint 3.1 execution contracts and virtual clock
