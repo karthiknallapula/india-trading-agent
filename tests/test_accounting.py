@@ -172,10 +172,8 @@ def test_partial_order_and_recovery(tmp_path):
     with funded(tmp_path, p) as j:
         send(j, 10)
         step(j, bar(60, vol=8))
-        cover_fee = j.fees.cost("SELL", 4 * D("98.85"))
-        assert (
-            j.balance().free == p.opening - p.fixed - 1000 - j.fees.cost("BUY", D(1000)) - cover_fee
-        )
+        # One actual four-share child and six potential one-share children.
+        assert j.balance().free == p.opening - p.fixed - 1000 - D("5.968586") - D("41.585267261")
         step(j, bar(120, vol=12), 30_000_000)
         assert j.balance().pending >= 600
         j.reconcile()
@@ -355,3 +353,41 @@ def test_invalid_minute_cannot_refresh_mark_or_fill(tmp_path):
         j.mark(A, [bar(120), bad, bar(121), bar(120, context=None)])
         assert j.mark_for(A) == (D(100), False)
         assert step(j, bar(180)) == ("VALID", 2)
+
+
+@pytest.mark.parametrize("scenario", ["A", "B", "OFF"])
+@given(
+    side=st.sampled_from(["BUY", "SELL"]),
+    parts=st.lists(st.integers(1, 50000), min_size=1, max_size=10),
+)
+def test_exit_fee_projection_bounds_unequal_fills(scenario, side, parts):
+    fees = schedule(scenario)
+    # Exercise the minimum, proportional and capped brokerage regimes together.
+    total = sum(parts)
+    projected = sum(fees.charges(side, D(total), orders=len(parts)).values())
+    actual = sum(fees.cost(side, D(value)) for value in parts)
+    assert actual <= projected
+    assert projected <= len(parts) * fees.cost(side, D(total))
+
+
+def test_exact_funding_boundary_and_cancel_release(tmp_path):
+    amount = D("111.8353853261")
+    with funded(tmp_path, policy("A", opening=amount)) as j:
+        send(j, 1)
+        assert j.balance().free == 0 and j.balance().cash == amount
+        step(j, bar(60))
+        assert j.balance().free == 0
+        assert j.balance().pending == D("5.9285267261")
+        assert not j.db.execute("SELECT 1 FROM blocks").fetchone()
+    with funded(tmp_path / "shortfall", policy("A", opening=amount - D("0.01"))) as j:
+        with pytest.raises(Veto, match="buying power"):
+            send(j, 1)
+        assert j.balance().pending == 0
+    with funded(tmp_path / "cancel", policy("A", opening=amount)) as j:
+        send(j, 1)
+        from trading.simulation.demo import cancel
+
+        j.venue.cancel(cancel(j), j.now)
+        j.advance(at(2))
+        j.reconcile()
+        assert j.balance().free == amount and j.balance().pending == 0

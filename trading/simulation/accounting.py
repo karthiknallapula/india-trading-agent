@@ -40,12 +40,14 @@ class Schedule(Model):
         return self
 
     @exact
-    def charges(self, side, value):
-        if side not in ("BUY", "SELL") or value < 0:
+    def charges(self, side, value, *, orders=1):
+        if side not in ("BUY", "SELL") or value < 0 or type(orders) is not int or orders < 1:
             raise ValueError("Invalid order value")
         if not value or self.scenario == "OFF":
             return {}
-        brokerage = min(D(20), max(D(5), value * D("0.001")))
+        # For k orders, at most k minimums, or percentage brokerage on
+        # aggregate turnover plus at most k-1 minimums. Cap each at 20.
+        brokerage = min(D(20) * orders, D(5) * (orders - 1) + max(D(5), value * D("0.001")))
         exchange = value * D("0.0000307" if self.scenario == "A" else "0.0000297")
         levy = value * D("0.000001")
         gst = (brokerage + exchange + levy + levy) * D("0.18")
@@ -137,7 +139,19 @@ def allocate(lots, trade, signed, price, costs):
 
 
 @exact
-def entry_budget(order, n, band, fees, policy, prior=ZERO):
+def exit_fees(order, n, lot, fees, max_children):
+    """Bound the cost of any permitted partition of n shares at the stop limit."""
+    side = "SELL" if order.side == "BUY" else "BUY"
+    lots = n // lot
+    if lots < 1 or n % lot or max_children < 1:
+        raise ValueError("Invalid exit projection")
+    if max_children >= lots:
+        return lots * fees.cost(side, lot * order.child_limit)
+    return sum(fees.charges(side, n * order.child_limit, orders=max_children).values(), ZERO)
+
+
+@exact
+def entry_budget(order, n, band, fees, policy, prior=ZERO, *, max_children=None):
     if not n:
         return ZERO
     if order.purpose != "ENTRY" or n % band.lot:
@@ -147,12 +161,13 @@ def entry_budget(order, n, band, fees, policy, prior=ZERO):
     if distance <= 0:
         raise ValueError("Invalid protective distance")
     gap = band.tick * policy.gap_ticks * policy.horizon
-    exit_side = "SELL" if buy else "BUY"
+    if max_children is None:
+        max_children = n // band.lot
     fee_base = order.limit if buy else band.upper
     return (
         n * (distance + gap)
         + fees.cost(order.side, n * fee_base, prior)
-        + n // band.lot * fees.cost(exit_side, band.lot * order.child_limit)
+        + exit_fees(order, n, band.lot, fees, max_children)
     )
 
 

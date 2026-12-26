@@ -15,6 +15,7 @@ from .accounting import (
     allocate,
     entry_budget,
     exact,
+    exit_fees,
     open_risk,
     pledged,
 )
@@ -48,7 +49,7 @@ class FundedReplay(Replay):
         self.fees = self.policy.select(market.session.trade_date, start)
         self.initializing = opts.get("create", False)
         super().__init__(
-            root, experiment, h("account-v1", manifest, self.policy), clock, start, market, **opts
+            root, experiment, h("account-v2", manifest, self.policy), clock, start, market, **opts
         )
         self.initializing = False
 
@@ -128,21 +129,44 @@ class FundedReplay(Replay):
         self.verify()
         return p
 
-    def hold_price(self, o):
-        if o.purpose != "ENTRY":
-            return o.limit
-        return D(
-            self.db.execute("SELECT price FROM holds WHERE intent=?", (o.intent_id,)).fetchone()[0]
+    def remaining_children(self, o):
+        # Exchange.due requires a full minute before the cancellation fence.
+        # One fill per order per bar, including delayed or unreported fills.
+        window = self.market.entry_ttl_us + self.clock.cancel_us
+        used = self.db.execute(
+            "SELECT count(*) FROM receipts WHERE intent=?", (o.intent_id,)
+        ).fetchone()[0]
+        return max(1, window // 60_000_000 - used)
+
+    def projected_loss(self, o, n, band):
+        return entry_budget(
+            o,
+            n,
+            band,
+            self.fees,
+            self.policy,
+            self.prior(order_id(o.intent_id)),
+            max_children=self.remaining_children(o),
         )
+
+    @exact
+    def entry_funding(self, o, n, price, lot):
+        value = price * n
+        entry = self.fees.cost(o.side, value, self.prior(order_id(o.intent_id)))
+        exits = exit_fees(o, n, lot, self.fees, self.remaining_children(o))
+        return value + entry + exits
 
     @exact
     def reserve_amount(self, o, n):
         if not n:
             return ZERO
-        value = self.hold_price(o) * n
-        cost = self.fees.cost(o.side, value, self.prior(order_id(o.intent_id)))
         if o.purpose == "ENTRY":
-            return value + cost
+            price, lot = self.db.execute(
+                "SELECT price,lot FROM holds WHERE intent=?", (o.intent_id,)
+            ).fetchone()
+            return self.entry_funding(o, n, D(price), lot)
+        value = o.limit * n
+        cost = self.fees.cost(o.side, value, self.prior(order_id(o.intent_id)))
         if o.side == "SELL":
             return cost
         # Use proceeds and collateral only for the matching FIFO cover.
@@ -198,9 +222,7 @@ class FundedReplay(Replay):
                 if b is None or n % b.lot:
                     bounded = False
                 else:
-                    stress += entry_budget(
-                        o, n, b, self.fees, self.policy, self.prior(order_id(o.intent_id))
-                    )
+                    stress += self.projected_loss(o, n, b)
         for row in self.db.execute("SELECT * FROM positions WHERE quantity!=0"):
             symbol = row["instrument"]
             mark, current = self.mark_for(symbol)
@@ -305,7 +327,7 @@ class FundedReplay(Replay):
         a = self.balance()
         if self.reserve_amount(o, o.quantity) > a.free:
             raise Veto("Insufficient buying power")
-        if not a.permits(self.policy, entry_budget(o, o.quantity, b, self.fees, self.policy)):
+        if not a.permits(self.policy, self.projected_loss(o, o.quantity, b)):
             raise Veto("Projected loss exceeds budget or risk unknown")
 
     def mark(self, symbol, candles):

@@ -7,7 +7,7 @@ from trading.execution.contracts import AuthorizedOrder, CancelRequest, RiskVerd
 from trading.research.identity import decimal_text as text
 from trading.research.strategy import NoSignal
 
-from .accounting import entry_budget, exact
+from .accounting import exact
 from .batch import monitors
 from .clock import MIN, first_bar
 from .events import Commitment, Decision, Verdict
@@ -28,7 +28,8 @@ CREATE TABLE cover(intent TEXT PRIMARY KEY,symbol TEXT,trade TEXT,filled_at TEXT
  status TEXT,verified_at TEXT,trigger_bar TEXT,match_bar TEXT,bars INTEGER DEFAULT 0,
  breached INTEGER DEFAULT 0);
 CREATE TABLE episodes(id TEXT PRIMARY KEY,symbol TEXT,budget TEXT,net TEXT,
- overrun TEXT,closed INTEGER DEFAULT 0);
+ overrun TEXT,closed INTEGER DEFAULT 0,price_budget TEXT DEFAULT '0',
+ gross_realized TEXT DEFAULT '0',price_overrun TEXT DEFAULT '0');
 CREATE TABLE writes(id INTEGER PRIMARY KEY,intent TEXT,at TEXT,kind TEXT);
 CREATE TABLE decisions(seq INTEGER PRIMARY KEY,proposal TEXT,signal TEXT,
  verdict TEXT,observation TEXT);
@@ -217,7 +218,7 @@ class GuardedReplay(FundedReplay):
             raise Veto("UNKNOWN_BAND")
         if (
             o.quantity > self.limits.quantity
-            or entry_budget(o, o.quantity, b, self.fees, self.policy) > self.limits.per_trade
+            or self.projected_loss(o, o.quantity, b) > self.limits.per_trade
         ):
             raise Veto("TRADE_CAP")
         a = self.balance()
@@ -407,12 +408,18 @@ class GuardedReplay(FundedReplay):
                 reason=NULL,prior=NULL,active=NULL""",
                 (symbol, episode),
             )
-            self.db.execute("INSERT INTO episodes VALUES(?,?,'0','0','0',0)", (episode, symbol))
+            self.db.execute(
+                "INSERT INTO episodes(id,symbol,budget,net,overrun,closed) "
+                "VALUES(?,?,'0','0','0',0)",
+                (episode, symbol),
+            )
         state = self.state_for(symbol)
         if not state:
             return p
         r = self.db.execute("SELECT * FROM episodes WHERE id=?", (state["episode"],)).fetchone()
         budget = D(r["budget"])
+        price_budget = D(r["price_budget"])
+        gross = D(r["gross_realized"]) + p.realized
         if ids.get("intent"):
             o = decode(self.row(ids["intent"]))
             if o.purpose == "ENTRY":
@@ -420,18 +427,24 @@ class GuardedReplay(FundedReplay):
                     "SELECT * FROM holds WHERE intent=?", (o.intent_id,)
                 ).fetchone()
                 gap = D(hold["tick"]) * self.policy.gap_ticks * self.policy.horizon
-                budget += abs(signed) * (abs(o.limit - o.child_limit) + gap)
+                price_risk = abs(signed) * (abs(o.limit - o.child_limit) + gap)
+                price_budget += price_risk
+                budget += price_risk
                 budget += sum(v for _, v in p.costs) + self.fees.cost(
                     "SELL" if signed > 0 else "BUY", abs(signed) * o.child_limit
                 )
         net = D(r["net"]) + p.realized - sum(v for _, v in p.costs)
         self.db.execute(
-            "UPDATE episodes SET budget=?,net=?,overrun=?,closed=? WHERE id=?",
+            """UPDATE episodes SET budget=?,net=?,overrun=?,closed=?,
+            price_budget=?,gross_realized=?,price_overrun=? WHERE id=?""",
             (
                 text(budget),
                 text(net),
                 text(max(D(0), -net - budget)),
                 int(not pos),
+                text(price_budget),
+                text(gross),
+                text(max(D(0), -gross - price_budget)),
                 state["episode"],
             ),
         )

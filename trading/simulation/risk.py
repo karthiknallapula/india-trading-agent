@@ -8,7 +8,7 @@ from trading.domain.common import Count, Identifier, Model, PositiveCount, Price
 from trading.execution.contracts import AuthorizedOrder, Proposal
 from trading.research.identity import candle_key
 
-from .accounting import entry_budget, exact
+from .accounting import exact
 from .clock import MIN, first_bar
 from .ledger import Veto
 from .run import client_ref, entry_id, h
@@ -156,13 +156,13 @@ def size(engine, p, signal, close, atr):
     while lo < hi:
         mid = (lo + hi + 1) // 2
         n = mid * band.lot
-        budget = entry_budget(unit, n, band, engine.fees, engine.policy)
-        cash = n * (price if side == "BUY" else band.upper)
+        budget = engine.projected_loss(unit, n, band)
+        hold = price if side == "BUY" else band.upper
         if (
             budget <= limits.per_trade
             and a.permits(engine.policy, budget)
             and a.gross + n * price <= limits.gross
-            and cash + engine.fees.cost(side, cash) <= a.free
+            and engine.entry_funding(unit, n, hold, band.lot) <= a.free
         ):
             lo = mid
         else:

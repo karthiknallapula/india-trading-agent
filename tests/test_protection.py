@@ -663,3 +663,58 @@ def test_immediate_stop_report_observed_in_dispatch_pass(tmp_path):
         step(j, bar(60))
         assert j.coverage(A)["VERIFIED"] == 1
         assert j.db.execute("SELECT reported FROM working_receipts").fetchone()[0] == stamp(j.now)
+
+
+def test_price_overrun_separate_from_fee_budget(tmp_path):
+    # Two fills, one liquidation. The extra projected fee must not hide the price gap.
+    spec = dict(m=market(entry_ttl_us=180_000_000), p=policy("A", gap_ticks=1), per_trade=D(38))
+    with replay(tmp_path, **spec) as j:
+        send(j)
+        assert j.balance().stress == D("36.953853261")
+        assert j.balance().pending == D("1023.953853261")
+        step(j, bar(60, vol=8))
+        assert j.balance().free == D("98976.046146739")
+        step(j, bar(120, ("99.95", "101", "99", "100"), vol=12))
+        assert len(children(j)) == 2
+        step(j, bar(180))
+        step(j, bar(240, ("98", "98.20", "97.40", "97.60")))
+        step(j, bar(300, ("97.60", "97.70", "97.40", "97.50")))
+        tick(j, 363)
+        step(j, bar(420, ("97.45", "97.60", "97.20", "97.50")))
+    with replay(tmp_path, create=False, **spec) as j:
+        r = j.db.execute("SELECT * FROM episodes").fetchone()
+        assert r["closed"]
+        assert D(r["gross_realized"]) == D("-24.70")
+        assert D(r["price_budget"]) == 13
+        assert D(r["price_overrun"]) == D("11.70")
+        assert D(r["net"]) == D("-36.8499367742")
+        assert D(r["overrun"]) == D("5.796104089")
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_projected_exit_funding(tmp_path, short):
+    from types import SimpleNamespace
+
+    from trading.simulation.risk import size
+
+    action = "OPEN_SHORT" if short else "OPEN_LONG"
+    proposal = SimpleNamespace(instrument_id=A, action=action, valid_until=at(3600))
+    opening = D(230 if short else 210)
+    with replay(tmp_path, p=policy("A", opening=opening)) as j:
+        o = size(j, proposal, SIGNAL, D(100), D("1.05"))
+        assert o.quantity == 1
+        with pytest.raises(Veto, match="Insufficient buying power"):
+            send(j, 2, short=short)
+        assert j.balance().pending == 0
+        send(j, 1, short=short)
+        assert j.balance().pending > (120 if short else 110)
+        step(j, bar(60))
+        assert j.balance().free >= 0
+        assert not j.db.execute("SELECT 1 FROM blocks WHERE code='FUNDING_DEFICIT'").fetchone()
+
+
+def test_one_child_limit_does_not_bound_partial_fills(tmp_path):
+    with replay(tmp_path, children=1, m=market(entry_ttl_us=119_000_000), p=policy("A")) as j:
+        # The one-second cancellation delay permits a second full minute.
+        assert j.remaining_children(entry(j)) == 2
+        assert j.projected_loss(entry(j), 10, B) == D("29.553853261")

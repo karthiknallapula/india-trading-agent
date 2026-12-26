@@ -1136,6 +1136,35 @@ verification is integrated. Automated position sizing, protection monitoring
 and liquidation actions belong to Step 3.5. News and filings remain optional
 timestamped research inputs. The synthetic RSI fixture does not consume them.
 
+### RC-3.13 entry funding and fee projections (AUD-15 and AUD-16)
+
+The synthetic gate reserves the entry commitment, its unbooked fees and
+projected protective exit fees before sizing or admitting a trade. It uses
+the buy limit for a long and the upper band for short collateral. As fills
+arrive, the unfilled quantity keeps its own reserve. Actual children replace
+the estimate for filled shares. A short cover can use only the corresponding
+FIFO proceeds and collateral. Reservations do not change P&L.
+
+The matcher allows at most one fill per order per complete minute inside
+the entry lifetime plus cancellation delay. Subtract confirmed fills from
+that bound, retain at least one fee allowance while shares remain pending
+and cap the result at the remaining lot count. The concurrent stop limit
+cannot bound lifetime fills during cancellation. A three-minute entry with
+one second of cancellation delay can generate at most three fills, even for
+ten shares. Apply brokerage floors and caps to projected orders and turnover
+charges to the entire quantity. This bound is specific to the minute matcher.
+
+Each episode reports `price_budget`, FIFO `gross_realized` and
+`price_overrun` alongside its fee-inclusive `budget`, `net` and `overrun`.
+A ₹24.70 gross loss against ₹13 of price risk therefore shows ₹11.70 of
+price overrun even if fewer exit orders execute than projected.
+These figures measure realized outcomes against the filled entry quantity.
+Final session rounding remains separate.
+
+Start a new funded replay directory for RC-3.13. The account-v2 manifest
+rejects prior funded journals. Reopen earlier runs with their original
+release. The fee schedules and matching rules are unchanged.
+
 ## Sprint 3.5 — Risk sizing and independent protection
 
 Run `uv run --locked pytest tests/test_protection.py -q` for the synthetic
