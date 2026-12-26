@@ -160,11 +160,17 @@ class MissedExit(Model):
     quality: Identifier
 
 
+CAP_CONTROLS = ("LOSS_CAP", "DRAWDOWN_CAP")
+
+
 class Final(Model):
     kind: Literal["FINAL"]
     result: Literal[
         "COMPLETE", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"
     ]
+    controls: tuple[Literal["LOSS_CAP", "DRAWDOWN_CAP"], ...] = Field(
+        default=(), exclude_if=lambda codes: not codes
+    )
     missed_exits: tuple[MissedExit, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     evidence: tuple[Sha256, ...]
     unresolved: Count
@@ -172,6 +178,8 @@ class Final(Model):
 
     @model_validator(mode="after")
     def status(self):
+        if self.controls != tuple(code for code in CAP_CONTROLS if code in self.controls):
+            raise ValueError("Duplicate or unordered cap controls")
         if self.result == "QUALIFIED_EXIT_DATA" and not self.missed_exits:
             raise ValueError("Missing exit evidence")
         if self.missed_exits and self.result not in ("QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"):

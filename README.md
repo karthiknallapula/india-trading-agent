@@ -1076,6 +1076,14 @@ FIFO lots, postings and equity before writing FINAL.
 | outage | QUALIFIED_UNRESOLVED_BAND | 4 | 9,976.04 | none, band gap retained |
 | lock | INCOMPLETE_CRITICAL | 3 | 9,981.97 | ALPHA short 4 |
 
+RC-3.5 keeps session integrity in `result`. If a loss or drawdown cap
+halts entries, the report and FINAL retain the corresponding `controls`
+(`LOSS_CAP`, `DRAWDOWN_CAP`, or both) even after equity recovers.
+An absent field means no cap fired in an RC-3.5 run. A flat, reconciled
+session can finish COMPLETE with these flags. Include its actual net
+result in performance summaries. Unchecked exits, unresolved exposure
+and integrity failures retain their existing classifications.
+
 Gross realized P&L is zero in each fixture. The locked short still owes four
 shares. The separate report stress of 40 uses the last in-session upper band
 and a 10% adverse move. The current band has expired at drain, so the live

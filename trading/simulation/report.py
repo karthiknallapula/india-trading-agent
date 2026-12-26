@@ -6,7 +6,7 @@ from decimal import Decimal as D
 from hashlib import sha256
 
 from .accounting import exact
-from .events import Fill, Final, MissedExit, Posting, canonical, parse_line
+from .events import CAP_CONTROLS, Fill, Final, MissedExit, Posting, canonical, parse_line
 from .matching import short_stress
 from .run import h
 from .stores import stamp
@@ -117,7 +117,6 @@ def finalize(session):
     issues = []
     for db, name, query in (
         (j.db, "pending", "SELECT 1 FROM activations"),
-        (j.db, "blocked", "SELECT 1 FROM blocks WHERE code!='SCANNER_FAILURE'"),
         (
             j.db,
             "reservation",
@@ -130,9 +129,21 @@ def finalize(session):
     ):
         if db.execute(query).fetchone():
             issues.append(name)
-    if not issues:
+
+    # Caps halt entries for the session, but do not prevent reconciliation.
+    def read_blocks():
+        return {r[0] for r in j.db.execute("SELECT code FROM blocks")}
+
+    blocks = read_blocks()
+    fee_safe = {*CAP_CONTROLS, "SCANNER_FAILURE"}
+    if not issues and blocks <= fee_safe:
         j.finalize_fees()
-    if j.db.execute("SELECT 1 FROM blocks WHERE code='SCANNER_FAILURE'").fetchone():
+        # The final fee adjustment can itself cross a cap or cause a deficit.
+        blocks = read_blocks()
+    if blocks - fee_safe:
+        issues.append("blocked")
+    controls = tuple(code for code in CAP_CONTROLS if code in blocks)
+    if "SCANNER_FAILURE" in blocks:
         issues.append("SCANNER_FAILURE")
     b = j.balance()
     exposure, stress, count = verify(session, b)
@@ -172,6 +183,8 @@ def finalize(session):
         episodes=[dict(r) for r in j.db.execute("SELECT * FROM episodes ORDER BY id")],
         slots=j.venue.db.execute("SELECT count(*) FROM evaluations").fetchone()[0],
     )
+    if controls:
+        report["controls"] = list(controls)
     if missed:
         report["missed_exits"] = [slot.model_dump() for slot in missed]
     with j.write():
@@ -180,6 +193,7 @@ def finalize(session):
             Final(
                 kind="FINAL",
                 result=result,
+                controls=controls,
                 missed_exits=missed,
                 unresolved=sum(map(abs, exposure.values())),
                 evidence=(sha256(canonical(report)).hexdigest(),),

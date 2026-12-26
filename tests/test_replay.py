@@ -343,3 +343,72 @@ def test_exit_slot_quality_in_final(tmp_path, minute, missing):
             assert not final.missed_exits
     finally:
         s.close()
+
+
+@pytest.mark.parametrize(
+    "case,daily,drawdown,recover,result,controls",
+    [
+        ("base", 20, 500, False, "COMPLETE", ["LOSS_CAP"]),
+        ("base", 500, 20, True, "COMPLETE", ["DRAWDOWN_CAP"]),
+        ("outage", 20, 20, False, "QUALIFIED_UNRESOLVED_BAND", ["LOSS_CAP", "DRAWDOWN_CAP"]),
+        ("lock", 20, 20, False, "INCOMPLETE_CRITICAL", ["LOSS_CAP", "DRAWDOWN_CAP"]),
+    ],
+)
+def test_cap_controls_preserve_integrity(
+    tmp_path, case, daily, drawdown, recover, result, controls
+):
+    data = generate_session()
+    # Both entries have filled. A nine-rupee gap costs the four-share short 36.
+    gap = data.sessions[-1].open_at + timedelta(minutes=11)
+    candles = tuple(
+        c.model_copy(update=dict(open=D(109), high=D("109.10"), low=D("108.90"), close=D(109)))
+        if c.instrument_id == "syn:ALPHA"
+        and (c.start_at == gap or (not recover and c.start_at > gap))
+        else c
+        for c in data.candles
+    )
+    feed = FrozenFeed(publish_dataset(tmp_path / "data", replace(data, candles=candles)))
+    p = paired(feed, COMMIT, case=case, fees="OFF")
+    policy = p.policy.model_copy(update=dict(daily_cap=D(daily), drawdown_cap=D(drawdown)))
+    p = replace(p, policy=policy)
+    run = p.run.model_copy(update={"risk_profile": p.profiles()[0]})
+    s = Session(tmp_path / "run", feed, replace(p, run=run))
+    try:
+        report = s.play()
+        final = parse_line(list(s.j.stores.lines())[-1]).payload
+        assert final.result == report["result"] == result
+        assert report["controls"] == controls == list(final.controls)
+        assert final.evidence == (sha256(canonical(report)).hexdigest(),)
+        assert report["issues"] == []
+        assert report["balance"]["finalized"]
+        assert report["balance"]["equity"] == (10000 if recover else 9964)
+        assert report["open"] == ({"syn:ALPHA": -4} if case == "lock" else {})
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("unresolved", [False, True])
+def test_loss_cap_does_not_mask_other_blocks(tmp_path, feed, unresolved):
+    p = paired(feed, COMMIT)
+    # A fixed session charge creates the audit's 520 loss against a 500 cap.
+    policy = p.policy.model_copy(update=dict(fixed=D(520), drawdown_cap=D(1000)))
+    p = replace(p, policy=policy)
+    risk, fees, _ = p.profiles()
+    run = p.run.model_copy(update=dict(risk_profile=risk, fee_profile=fees))
+    s = Session(tmp_path, feed, replace(p, run=run))
+    try:
+        while (at := s.next_at()) is not None:
+            s.step(at)
+        if unresolved:
+            with s.j.write():
+                s.j.block("SIGN_FLIP")
+        report = finalize(s)
+        assert report["result"] == ("INCOMPLETE_CRITICAL" if unresolved else "COMPLETE")
+        assert report["issues"] == (["blocked"] if unresolved else [])
+        assert report["controls"] == ["LOSS_CAP"]
+        assert report["trades"] == 0
+        assert report["balance"]["equity"] == 9480
+        assert report["balance"]["daily_loss"] == 520
+        assert report["balance"]["finalized"] == (not unresolved)
+    finally:
+        s.close()
