@@ -491,3 +491,66 @@ def test_stop_pinned_kept(tmp_path):
         tick(j, 123)
         assert not j.cancelled(children(j)[0])
         assert j.db.execute("SELECT reason FROM control_log").fetchone()[0] == "BAND_LOCK"
+
+
+@pytest.mark.parametrize("short", [False, True])
+@pytest.mark.parametrize("reason", ["STRATEGY", "PROTECT", "DEADLINE"])
+def test_exit_with_unsent_child(tmp_path, short, reason):
+    with replay(tmp_path, children=1) as j:
+        send(j, 6, short=short)
+        step(j, bar(60, vol=4))
+        step(j, bar(120, vol=4))
+        accepted, unsent = children(j)
+        assert j.row(unsent)["status"] == "READY"
+        tick(j, 183)
+        assert j.row(ENTRY)["status"] == "CANCELLED"
+        if reason == "DEADLINE":
+            flat = int((j.clock.deadlines(SESSION)[1] - T).total_seconds())
+            for start in range(180, flat - 60, 60):
+                if any(g.open_at <= at(start) < g.close_at for g in SESSION.segments):
+                    step(j, bar(start))
+            tick(j, flat)
+        else:
+            j.request_exit(A, reason)
+            j.monitor()
+        assert j.state_for(A)["reason"] == reason
+        assert j.row(unsent)["status"] == "NOT_ACCEPTED"
+        assert not j.row(unsent)["reserved"] and not j.cancelled(unsent)
+        assert j.cancelled(accepted) and not prices(j)
+        j.monitor()
+        assert not prices(j)
+        now = int((j.now - T).total_seconds())
+        tick(j, now + 1)
+        if reason == "DEADLINE":
+            step(j, bar(now - 60))
+        else:
+            tick(j, now + 2)
+        tick(j, now + 3)
+        assert len(prices(j)) == 1
+        [(row, order)] = j.orders(A)
+        assert order.purpose == "REDUCE" and order.side == ("BUY" if short else "SELL")
+        assert order.quantity == row["reserved"] == 4
+        assert (
+            j.venue.db.execute(
+                "SELECT count(*) FROM cancels WHERE target=?", (accepted,)
+            ).fetchone()[0]
+            == 1
+        )
+        step(j, bar((now // 60 + 1) * 60))
+        assert j.position(A) == 0 and len(prices(j)) == 1
+        assert not list(j.orders(A))
+
+
+def test_unsent_child_survives_failed_exit_preflight(tmp_path):
+    with replay(tmp_path, children=1, writes_per_second=1) as j:
+        send(j, 6)
+        step(j, bar(60, vol=4))
+        step(j, bar(120, vol=4))
+        tick(j, 184)
+        j.request_exit(A, "STRATEGY")
+        tick(j, 186)
+        accepted, unsent = children(j)
+        assert "EXIT_PREFLIGHT_FAILED" in status(j)
+        assert j.row(accepted)["status"] == "ACCEPTED" and not j.cancelled(accepted)
+        assert j.row(unsent)["status"] == "READY" and j.row(unsent)["reserved"] == 2
+        assert not prices(j)

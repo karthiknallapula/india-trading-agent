@@ -612,6 +612,12 @@ class GuardedReplay(FundedReplay):
             return
         if self.exit_blocked():
             return
+        # READY protection has no venue exposure. Keep it available if preflight
+        # fails, but never count it as a cancellation or a working price anchor.
+        unsent = {
+            o.intent_id: o for r, o in live if o.purpose == "PROTECT" and r["status"] == "READY"
+        }
+        live = [(r, o) for r, o in live if o.intent_id not in unsent]
         if len(live) == 1 and live[0][1].purpose == "REDUCE":
             row, old = live[0]
             if row["status"] in ("READY", "REVALIDATE"):
@@ -670,6 +676,8 @@ class GuardedReplay(FundedReplay):
                     self.incident(symbol, "COVERAGE_FAILURE")
             return
         with self.write():
+            for child in unsent.values():
+                self.finish(child, "NOT_ACCEPTED")
             self.incident(symbol, "EXIT_PREFLIGHT_FAILED", False)
             if prior is not None:
                 self.db.execute("UPDATE safety SET prior=? WHERE symbol=?", (text(prior), symbol))
