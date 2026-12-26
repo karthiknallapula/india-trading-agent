@@ -6,6 +6,26 @@ See the [RC-3.4 audit follow-up](docs/rc-3.4.md) for revised stop risk, exit dat
 
 See [RC-3.6 recovery](docs/rc-3.6.md) for schema 2, cancellation retries, interrupted passes and sealed reports.
 
+## RC-3.7 protective monitoring (AUD-11)
+
+In guarded offline replay, unresolved writes, coverage failures and sign
+flips halt new entries across the portfolio. A complete snapshot can
+identify which instruments have unresolved sends or cancellations.
+Other instruments retain protective dispatch and deadline exits.
+An incomplete snapshot, missing scope, conflicting duplicate or system
+integrity failure keeps the hold global.
+
+After two sends of a protective child, only a newer owner with complete
+proof of absence can retire it as NOT_ACCEPTED. Recovery releases its
+reservation, records COVERAGE_FAILURE and requests an exit together.
+The next monitor pass checks the residual and exit limits before sending.
+An unconfirmed child keeps its reservation. A child found at the venue
+is reconciled as accepted.
+
+A flipped position requires manual review. The simulator cannot prove
+ownership after intervention, so it will not automatically trade that
+instrument. The hold persists across restart.
+
 ## Safety boundary
 
 Research-only foundation. NSE cash equities only, both long and eligible intraday
@@ -943,7 +963,8 @@ already authorized synthetic fixture. No real broker credentials are used.
    children are reserved on receipt and still require explicit dispatch.
 4. For a scripted broker intervention, intervene cancels the affected
    orders and waits for eligible bars. The explicit survivor parameter
-   exercises a race only. SIGN_FLIP blocks additional dispatch.
+   exercises a race only. SIGN_FLIP blocks additional dispatch in basic replay.
+   Guarded replay applies the RC-3.7 rules above.
 
 The matcher uses strict trade-through, shared volume rounded down to lots,
 then protective, reducing and entry priority. Ties use working time and order

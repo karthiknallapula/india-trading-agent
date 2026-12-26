@@ -520,5 +520,6 @@ class Replay(Journal):
         ok = super().receipt(t)
         after = self.position(o.instrument_id)
         if ok and o.purpose != "ENTRY" and after != before and (before == 0 or before * after < 0):
+            self.once(h("sign-flip", o.instrument_id), o.instrument_id, "SIGN_FLIP")
             self.block("SIGN_FLIP")
         return ok

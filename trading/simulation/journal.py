@@ -334,7 +334,13 @@ class Journal:
             self.venue.acknowledge_order(self.epoch, self.now, i)
 
     def reconcile_cancels(self, proof):
-        return False
+        return set()
+
+    def unknown_writes(self, symbols):
+        self.block("UNKNOWN_WRITE", symbols is None or bool(symbols))
+
+    def exhausted_child(self, o):
+        self.finish(o, "NOT_ACCEPTED")
 
     def reconcile(self, *, complete=True, restart=False):
         self._reconciling = True
@@ -348,7 +354,7 @@ class Journal:
         with self.write():
             self.audit("RECONCILE", proof.outcome)
             if not proof.complete:
-                self.block("UNKNOWN_WRITE")
+                self.unknown_writes(None)
                 return
             found = {r["intent"]: r for r in orders}
             cursor = self.db.execute("SELECT cursor FROM progress").fetchone()[0]
@@ -378,7 +384,7 @@ class Journal:
                         row["status"] not in ("READY", "NOT_ACCEPTED", "REVALIDATE")
                         and i not in found
                     ):
-                        unknown = True
+                        unknown.add(decode(row).instrument_id)
                     continue
                 o = decode(row)
                 status = (
@@ -402,8 +408,11 @@ class Journal:
                     self.finish(o, "NOT_ACCEPTED")
                 elif action == "REVALIDATE_RESIDUAL" and row["attempts"] == 1:
                     self.db.execute("UPDATE outbox SET status='REVALIDATE' WHERE intent=?", (i,))
+                elif action == "REVALIDATE_RESIDUAL":
+                    # A newer owner proved the retry absent. Never send this key again.
+                    self.exhausted_child(o)
                 else:
-                    unknown = True
+                    unknown.add(o.instrument_id)
             self.before_trades()
             for t in trades:
                 if not self.receipt(t):
@@ -412,7 +421,7 @@ class Journal:
             for r in orders:
                 row = self.row(r["intent"])
                 if row["filled"] != r["filled"]:
-                    unknown = True
+                    unknown.add(decode(row).instrument_id)
                 elif (
                     r["terminal_after"]
                     and r["terminal_after"] <= stamp(proof.settled_through)
@@ -420,7 +429,7 @@ class Journal:
                 ):
                     self.finish(decode(row), self.venue.terminal_status(r))
             self.db.execute("UPDATE progress SET cursor=?", (proof.cursor,))
-            self.block("UNKNOWN_WRITE", unknown)
+            self.unknown_writes(unknown)
             if restart:
                 self.audit("RESTORE", "DONE")
 

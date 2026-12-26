@@ -57,21 +57,17 @@ class GuardedReplay(FundedReplay):
         if self.initializing:
             self.db.executescript(SCHEMA)
         super().reconcile(**opts)
-        if (
-            not opts.get("complete", True)
-            or self.db.execute(
-                "SELECT 1 FROM blocks WHERE code IN "
-                "('UNKNOWN_WRITE','SYSTEM_UNCERTAINTY','CONFLICTING_DUPLICATE')"
-            ).fetchone()
-        ):
+        if not opts.get("complete", True):
             return
         for row in self.db.execute(
             "SELECT target FROM cancel_outbox WHERE status='RETRY' ORDER BY id"
         ).fetchall():
-            self.cancel_order(decode(self.row(row[0])))
+            o = decode(self.row(row[0]))
+            if not self.exit_blocked(o.instrument_id):
+                self.cancel_order(o)
 
     def reconcile_cancels(self, proof):
-        unknown = False
+        unknown = set()
         for row in self.db.execute(
             "SELECT * FROM cancel_outbox WHERE status!='TERMINAL' ORDER BY id"
         ).fetchall():
@@ -84,7 +80,7 @@ class GuardedReplay(FundedReplay):
             elif (
                 found or row["status"] == "ACCEPTED" or row["sent_epoch"] >= proof.registered_epoch
             ):
-                unknown = True
+                unknown.add(decode(self.row(target)).instrument_id)
                 continue
             else:
                 # Only a complete snapshot from a newer owner proves absence.
@@ -177,16 +173,36 @@ class GuardedReplay(FundedReplay):
             return self.pending_decision[1].decision, "AUTHORIZED"
         return super().authorization_source(signal)
 
-    def exit_blocked(self):
-        # Research availability can veto entry but never defeat protective exits.
-        return self.db.execute("""SELECT 1 FROM blocks WHERE code NOT IN
+    def unknown_writes(self, symbols):
+        # Replace the scope atomically with the run block on each snapshot.
+        self.db.execute("DELETE FROM observed WHERE kind='UNKNOWN_WRITE'")
+        for symbol in sorted(symbols or ()):
+            self.once(h("unknown-write", symbol), symbol, "UNKNOWN_WRITE")
+        super().unknown_writes(symbols)
+
+    def exhausted_child(self, o):
+        super().exhausted_child(o)
+        if o.purpose == "PROTECT":
+            self.incident(o.instrument_id, "COVERAGE_FAILURE")
+            self._request_exit(o.instrument_id, "PROTECT")
+
+    def exit_blocked(self, symbol):
+        # A missing scope (including an incomplete snapshot) fails closed.
+        return self.db.execute(
+            """SELECT 1 FROM blocks b WHERE b.code NOT IN
             ('STALE_MARK','FUNDING_DEFICIT','LOSS_CAP','DRAWDOWN_CAP',
-             'CAPACITY_EXCEEDED','SCANNER_FAILURE')""").fetchone()
+             'CAPACITY_EXCEEDED','SCANNER_FAILURE')
+            AND (b.code NOT IN ('UNKNOWN_WRITE','SIGN_FLIP')
+                 OR NOT EXISTS (SELECT 1 FROM observed WHERE kind=b.code)
+                 OR EXISTS (SELECT 1 FROM observed WHERE kind=b.code AND instrument=?))""",
+            (symbol,),
+        ).fetchone()
 
     def blocked(self, row):
-        if decode(row).purpose == "ENTRY":
+        o = decode(row)
+        if o.purpose == "ENTRY":
             return super().blocked(row)
-        return self.exit_blocked()
+        return self.exit_blocked(o.instrument_id)
 
     def authorize(self, o):
         plan = self.plan()
@@ -472,6 +488,10 @@ class GuardedReplay(FundedReplay):
         return stop.limit
 
     def request_exit(self, symbol, reason):
+        with self.write():
+            self._request_exit(symbol, reason)
+
+    def _request_exit(self, symbol, reason):
         if reason not in ("DEADLINE", "PROTECT", "STRATEGY"):
             raise ValueError("Unknown exit")
         s = self.state_for(symbol)
@@ -479,8 +499,7 @@ class GuardedReplay(FundedReplay):
             return
         if s["reason"] == "DEADLINE" or (s["reason"] == "PROTECT" and reason == "STRATEGY"):
             return
-        with self.write():
-            self.db.execute("UPDATE safety SET reason=? WHERE symbol=?", (reason, symbol))
+        self.db.execute("UPDATE safety SET reason=? WHERE symbol=?", (reason, symbol))
 
     def log(self, symbol, reason):
         self.db.execute(
@@ -491,13 +510,13 @@ class GuardedReplay(FundedReplay):
     def cancelled(self, i):
         return self.venue.db.execute("SELECT 1 FROM cancels WHERE target=?", (i,)).fetchone()
 
-    def cancel_order(self, o):
+    def cancel_order(self, o, *, monitoring=False):
         i = o.intent_id
         key = cancel_id(i, 1)
         pending = self.db.execute("SELECT status FROM cancel_outbox WHERE id=?", (key,)).fetchone()
         if pending and pending[0] == "SEND_STARTED":
             self.reconcile()
-            if not self.cancelled(i):
+            if not monitoring and not self.cancelled(i):
                 raise RuntimeError("Unconfirmed cancellation")
             return
         if pending and pending[0] != "RETRY":
@@ -709,7 +728,7 @@ class GuardedReplay(FundedReplay):
             for r, o in live
         ):
             return
-        if self.exit_blocked():
+        if self.exit_blocked(symbol):
             return
         # READY protection has no venue exposure. Keep it available if preflight
         # fails, but never count it as a cancellation or a working price anchor.
@@ -782,7 +801,7 @@ class GuardedReplay(FundedReplay):
                 self.db.execute("UPDATE safety SET prior=? WHERE symbol=?", (text(prior), symbol))
         if live:
             for _, o in live:
-                self.cancel_order(o)
+                self.cancel_order(o, monitoring=True)
             return
         i = reduce_id(self.stores.experiment, symbol, s["episode"], reason, s[group] + 1)
         o = AuthorizedOrder(
@@ -861,7 +880,7 @@ class GuardedReplay(FundedReplay):
                 ):
                     continue
                 if r["status"] == "ACCEPTED" and self.capacity():
-                    self.cancel_order(o)
+                    self.cancel_order(o, monitoring=True)
                 elif r["status"] == "READY":
                     with self.write():
                         self.finish(o, "NOT_ACCEPTED")
