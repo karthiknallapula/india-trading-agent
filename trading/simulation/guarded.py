@@ -406,7 +406,8 @@ class GuardedReplay(FundedReplay):
     def verified_limit(self, lot):
         r = self.db.execute(
             """SELECT o.* FROM outbox o JOIN cover c ON c.intent=o.intent
-            WHERE c.trade=? AND c.status='VERIFIED' AND o.status='ACCEPTED' AND o.reserved>=?""",
+            WHERE c.trade=? AND c.status='VERIFIED' AND c.breached=0
+            AND o.status='ACCEPTED' AND o.reserved>=?""",
             (lot.trade, abs(lot.quantity)),
         ).fetchone()
         return decode(r).limit if r else None
@@ -472,32 +473,39 @@ class GuardedReplay(FundedReplay):
         status = "PENDING"
         verified = c["verified_at"]
         start = match = None
+        overdue = False
         if r["status"] in ("SEND_STARTED", "REVALIDATE"):
             status = "UNKNOWN"
         elif v:
             working = datetime.fromisoformat(v["working"])
-            start = first_bar(self.market.session, working)
+            lower = max(working, dict(self.market.first_starts).get(i, working))
+            start = first_bar(self.market.session, lower)
             match = first_bar(self.market.session, start + MIN) if start else None
+            deadline = working + timedelta(microseconds=self.clock.max_delivery_us)
+            # A sparse monitor pass may cross both the deadline and delivery.
+            # Compare the simulated delivery time before granting protection.
+            due = working + timedelta(microseconds=self.limits.working_delay_us)
+            overdue = deadline < self.now and due > deadline
+            if self.now >= due:
+                if overdue:
+                    status = "UNKNOWN"
+                else:
+                    verified = stamp(due)
+                    status = "VERIFIED"
             if self.db.execute("SELECT 1 FROM observed WHERE id=?", (h("trigger", i),)).fetchone():
                 status = "TRIGGERED"
-            elif self.now >= working + timedelta(microseconds=self.limits.working_delay_us):
-                status = "VERIFIED"
-                verified = verified or stamp(self.now)
-        end = datetime.fromisoformat(verified) if verified else self.now
         filled = datetime.fromisoformat(c["filled_at"])
+        # A working stop still needs a full trigger bar and a separate match bar.
+        # Count continuous minutes only, excluding session breaks.
+        end = datetime.fromisoformat(verified) if verified else self.now
+        if match:
+            end = max(end, match + MIN)
         bars = sum(
-            1
+            max(0, (min(end, g.close_at) - max(filled, g.open_at)) // MIN)
             for g in self.market.session.segments
             if g.kind == "CONTINUOUS"
-            for _ in range(max(0, (min(end, g.close_at) - max(filled, g.open_at)) // MIN))
         )
-        overdue = (
-            v
-            and not verified
-            and self.now
-            > datetime.fromisoformat(v["working"])
-            + timedelta(microseconds=self.clock.max_delivery_us)
-        )
+        breached = bars > self.policy.horizon or (v is not None and match is None)
         with self.write():
             self.db.execute(
                 """UPDATE cover SET status=?,verified_at=?,trigger_bar=?,match_bar=?,
@@ -508,7 +516,7 @@ class GuardedReplay(FundedReplay):
                     stamp(start) if start else None,
                     stamp(match) if match else None,
                     bars,
-                    int(bars > self.policy.horizon),
+                    int(breached),
                     i,
                 ),
             )
@@ -531,7 +539,7 @@ class GuardedReplay(FundedReplay):
                     intent=i,
                     phase=3,
                 )
-            if overdue or status == "UNKNOWN" or bars > self.policy.horizon:
+            if overdue or status == "UNKNOWN" or breached:
                 self.incident(o.instrument_id, "COVERAGE_FAILURE")
         return status
 

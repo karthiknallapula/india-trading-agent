@@ -255,3 +255,23 @@ def test_capacity_overflow_at_activation(tmp_path, feed, monkeypatch):
         ).fetchone()[0] == ",".join(plan.instruments)
     finally:
         s.close()
+
+
+def test_working_timeout_precedes_late_delivery(tmp_path, feed):
+    p = paired(feed, COMMIT)
+    limits = p.limits.model_copy(update={"working_delay_us": 70_000_000})
+    p = replace(p, limits=limits)
+    run = p.run.model_copy(update={"risk_profile": p.profiles()[0]})
+    s = Session(tmp_path, feed, replace(p, run=run))
+    try:
+        while not s.j.db.execute("SELECT 1 FROM cover").fetchone():
+            s.step(s.next_at())
+        working = s.j.now + timedelta(microseconds=s.clock.order_us)
+        deadline = working + timedelta(microseconds=s.clock.max_delivery_us)
+        s.play(until=deadline)
+        assert not s.j.db.execute("SELECT 1 FROM observed WHERE kind='COVERAGE_FAILURE'").fetchone()
+        assert s.next_at() == deadline + timedelta(microseconds=1)
+        s.step(s.next_at())
+        assert s.j.db.execute("SELECT 1 FROM observed WHERE kind='COVERAGE_FAILURE'").fetchone()
+    finally:
+        s.close()

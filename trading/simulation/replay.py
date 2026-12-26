@@ -268,7 +268,10 @@ class Session:
             "SELECT working,cancel_at,terminal_after FROM orders WHERE sealed=0"
         ):
             times.update(datetime.fromisoformat(t) for t in r if t)
-            times.add(datetime.fromisoformat(r["working"]) + US * j.limits.working_delay_us)
+            working = datetime.fromisoformat(r["working"])
+            times.add(working + US * j.limits.working_delay_us)
+            if j.limits.working_delay_us > j.clock.max_delivery_us:
+                times.add(working + US * (j.clock.max_delivery_us + 1))
         for db, sql in (
             (j.db, "SELECT due FROM activations"),
             (j.venue.db, "SELECT due FROM deliveries WHERE acknowledged=0"),

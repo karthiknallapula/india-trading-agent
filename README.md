@@ -1025,6 +1025,20 @@ time. No background process runs when the caller stops advancing the clock.
    can remain unfilled after exhaustion. Step 3.6 scores such exposure
    explicitly at the end of the reporting window.
 
+The protection monitor measures the gap from the entry fill bar close
+through the end of the first possible stop match bar. It counts only
+continuous trading minutes. For example, a fill at 09:17 and a stop
+working at 09:17:03 allow a trigger at 09:18–09:19 and a first match
+at 09:19–09:20. This uses all three minutes of the default horizon.
+If the horizon is exceeded or no match bar remains, the monitor records
+a coverage failure, blocks new entries and retains adverse-band stress.
+
+A working confirmation delivered exactly at the maximum delay is valid.
+A later delivery leaves coverage unknown even if the monitor first runs
+after delivery. The replay driver checks for overdue confirmation one
+microsecond past the deadline. The cover table records the simulated
+on-time delivery in verified_at, independently of monitor polling time.
+
 The one-share gap fixture loses 3 against modeled risk of 1.30. The recorded
 1.70 overrun demonstrates why a stop cannot guarantee the modeled loss.
 

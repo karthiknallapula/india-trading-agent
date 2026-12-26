@@ -14,7 +14,7 @@ from trading.simulation.demo import ENTRY, EXPERIMENT, SIGNAL, T, at, entry
 from trading.simulation.guarded import GuardedReplay
 from trading.simulation.ledger import Veto
 from trading.simulation.risk import Limits, exit_price, levels, preflight
-from trading.simulation.run import h
+from trading.simulation.run import child_id, h, order_id, trade_id
 from trading.simulation.stores import stamp
 
 G = {
@@ -554,3 +554,50 @@ def test_unsent_child_survives_failed_exit_preflight(tmp_path):
         assert j.row(accepted)["status"] == "ACCEPTED" and not j.cancelled(accepted)
         assert j.row(unsent)["status"] == "READY" and j.row(unsent)["reserved"] == 2
         assert not prices(j)
+
+
+@pytest.mark.parametrize("delay", [60_000_000, 60_000_001])
+def test_working_deadline_survives_sparse_monitor_and_restart(tmp_path, delay):
+    late = delay > 60_000_000
+    with replay(tmp_path, working_delay_us=delay) as j:
+        send(j, 2)
+        step(j, bar(60))
+        tick(j, 193)
+        assert ("COVERAGE_FAILURE" in status(j)) == late
+        assert j.coverage(A)["UNKNOWN" if late else "VERIFIED"] == 2
+    with replay(tmp_path, create=False, working_delay_us=delay) as j:
+        tick(j, 194)
+        assert j.halted(A) == late
+        assert (j.verified_limit(j.lots(A)[0]) is None) == late
+
+
+@pytest.mark.parametrize("horizon", [2, 3])
+def test_gap_horizon_includes_first_possible_stop_fill(tmp_path, horizon):
+    with replay(tmp_path, p=policy(gap_ticks=1, horizon=horizon)) as j:
+        send(j, 2)
+        step(j, bar(60))
+        unprotected = j.balance().stress
+        tick(j, 123)
+        c = j.db.execute("SELECT * FROM cover").fetchone()
+        # Fill at 120, first trigger bar 180, first match bar ends at 300.
+        assert c["bars"] == 3
+        assert bool(c["breached"]) == (horizon < 3)
+        assert j.halted(A) == (horizon < 3)
+        if horizon < 3:
+            assert j.balance().stress == unprotected
+        else:
+            assert j.balance().stress < unprotected
+
+
+def test_working_stop_without_a_match_bar_keeps_band_stress(tmp_path):
+    child = child_id(ENTRY, trade_id(order_id(ENTRY), at(60)))
+    m = market(first_starts=((child, at(5220)),))
+    with replay(tmp_path, m=m) as j:
+        send(j, 2, short=True)
+        step(j, bar(60))
+        unprotected = j.balance().stress
+        tick(j, 123)
+        c = j.db.execute("SELECT * FROM cover").fetchone()
+        assert c["trigger_bar"] == stamp(at(5220)) and c["match_bar"] is None
+        assert c["breached"] and "COVERAGE_FAILURE" in status(j)
+        assert j.balance().stress == unprotected
