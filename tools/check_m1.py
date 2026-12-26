@@ -20,6 +20,11 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def stamp(value):
+    """Convert an event timestamp to the canonical SQLite representation."""
+    return datetime.fromisoformat(value).isoformat(timespec="microseconds")
+
+
 def execution_digest(trade, intent, qty, price, start, evaluated):
     """Reconstruct the v2 execution evidence directly from venue fields."""
     fields = [trade, intent, qty, price, start, evaluated]
@@ -37,7 +42,8 @@ def audit_case(folder, expected, manifest, commit):
     check([audit["hashes"][k] for k in files[: len(expected)]] == expected, "goldens")
     log = (folder / "economic.jsonl").read_bytes()
     events = [json.loads(line) for line in log.splitlines()]
-    report = json.loads((folder / "report.json").read_bytes())
+    report_bytes = (folder / "report.json").read_bytes()
+    report = json.loads(report_bytes)
     market = folder.name if folder.name in ("lock", "outage") else "base"
     check(
         audit["script"] == folder.name and report["case"] == market and not report["issues"],
@@ -45,6 +51,8 @@ def audit_case(folder, expected, manifest, commit):
     )
     check(len({e["id"] for e in events}) == len(events), "duplicate event")
     check(all(e["experiment"] == audit["experiment"] for e in events), "experiment")
+    slots = {}
+    evaluations = {}
     positions = Counter()
     marks = {}
     trades = {}
@@ -55,7 +63,12 @@ def audit_case(folder, expected, manifest, commit):
     for e in events:
         p = e["payload"]
         symbol = e["instrument"]
-        if e["kind"] == "FILL":
+        if e["kind"] == "SLOT":
+            key = (symbol, stamp(p["start"]))
+            check(key not in slots, "duplicate slot")
+            slots[key] = p["used"]
+            evaluations[key] = (stamp(p["cutoff"]), p["revision"], p["quality"])
+        elif e["kind"] == "FILL":
             q = p["quantity"]
             price = Fraction(p["price"])
             positions[symbol] += q
@@ -99,11 +112,21 @@ def audit_case(folder, expected, manifest, commit):
         and final["evidence"] == [expected[1]],
         "final",
     )
+    check(len(slots) == report["slots"] == 48, "schedule")
+    identities = set()
     for store in ("engine", "venue"):
         uri = (folder / (store + ".sqlite")).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             check(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "integrity")
             check(not db.execute("PRAGMA foreign_key_check").fetchall(), "foreign keys")
+            metadata = db.execute("SELECT role,pair,experiment,manifest FROM meta").fetchall()
+            check(
+                len(metadata) == 1 and db.execute("PRAGMA user_version").fetchone() == (2,),
+                "schema",
+            )
+            role, pair, experiment, binding = metadata[0]
+            check(role == store and experiment == audit["experiment"], "store identity")
+            identities.add((pair, binding))
             if store == "engine":
                 receipts = {
                     t: (i, q, Fraction(v), evidence)
@@ -112,7 +135,11 @@ def audit_case(folder, expected, manifest, commit):
                     )
                 }
                 check(receipts == trades, "receipts")
-                check(db.execute("SELECT busy,final FROM driver").fetchall() == [(0, 1)], "seal")
+                check(
+                    db.execute("SELECT busy,final,report FROM driver").fetchall()
+                    == [(0, 1, report_bytes)],
+                    "sealed report",
+                )
                 check(not db.execute("SELECT 1 FROM activations").fetchone(), "activations")
                 check(not db.execute("SELECT 1 FROM outbox WHERE reserved>0").fetchone(), "pending")
                 check(
@@ -154,9 +181,22 @@ def audit_case(folder, expected, manifest, commit):
                     not db.execute("SELECT 1 FROM interventions WHERE cursor IS NULL").fetchone(),
                     "pending intervention",
                 )
-                check(
-                    db.execute("SELECT count(*) FROM evaluations").fetchone() == (48,), "schedule"
-                )
+                actual_slots = {
+                    (symbol, start): used
+                    for symbol, start, used in db.execute("SELECT instrument,start,used FROM slots")
+                }
+                actual_evaluations = {
+                    (symbol, start): (
+                        end,
+                        rev,
+                        quality,
+                    )
+                    for symbol, start, end, rev, quality in db.execute(
+                        "SELECT instrument,start,cutoff,revision,quality FROM evaluations"
+                    )
+                }
+                check(actual_slots == slots, "venue slots")
+                check(actual_evaluations == evaluations, "venue evaluations")
                 check(
                     not db.execute(
                         "SELECT 1 FROM orders WHERE sealed=0 OR ack_pending=1"
@@ -171,7 +211,8 @@ def audit_case(folder, expected, manifest, commit):
                     not db.execute("SELECT 1 FROM slots WHERE used>budget OR used<0").fetchone(),
                     "liquidity",
                 )
-    return audit, report
+    check(len(identities) == 1, "store pair")
+    return audit, report, pair
 
 
 def manifest_digest(root, name="input"):
@@ -205,10 +246,11 @@ def main():
         case, *expected = row.split()
         check(len(expected) == (3 if row in extra else 2), "golden fields")
         manifest = manifests["movement-input" if case == "movement" else "input"]
-        (a, r), (b, other) = [
+        (a, r, first_pair), (b, other, second_pair) = [
             audit_case(root / case, expected, manifest, args.commit) for root in args.roots
         ]
         check(a["instance"] != b["instance"] and a["source"] == b["source"], "run provenance")
+        check(first_pair != second_pair, "reused store pair")
         check(r == other, "report mismatch")
         print(
             case, r["result"], r["trades"], r["balance"]["fees"], r["balance"]["equity"], r["open"]

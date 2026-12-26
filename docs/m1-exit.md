@@ -134,3 +134,13 @@ to exercise the reference digests, altered receipts, changed delivery times,
 reversed intervention quantities and interrupted recovery. The process-death
 case stops immediately after the first committed venue fill and must seal as
 INCOMPLETE_CRITICAL. It is separate from the completed-pass restart export.
+
+### Export consistency checks after RC-3.16
+
+The checker compares the sealed driver report byte for byte with report.json.
+It matches each venue slot and evaluation to the economic stream by instrument
+and minute, including usage, cutoff, revision and quality. Both stores must
+have the correct roles, schema and experiment and share the same pair ID and
+manifest binding. Two exports must have distinct pair IDs for each script.
+These checks detect inconsistent local evidence. They do not authenticate
+the producer of an export.

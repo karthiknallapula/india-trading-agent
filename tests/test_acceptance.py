@@ -1,7 +1,9 @@
 """Run the supplementary scripts and the independent, standard-library export checker."""
 
 import runpy
+import shutil
 import sqlite3
+import tempfile
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -34,11 +36,13 @@ def feed(tmp_path_factory):
 
 
 def tamper(folder, store, sql, reason, check):
-    with closing(sqlite3.connect(folder / f"{store}.sqlite")) as db:
-        with db:
-            assert db.execute(sql).rowcount == 1
-    with pytest.raises(ValueError, match=reason):
-        check()
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        altered = shutil.copytree(folder, Path(tmp) / folder.name)
+        with closing(sqlite3.connect(altered / f"{store}.sqlite")) as db:
+            with db:
+                assert db.execute(sql).rowcount == 1
+        with pytest.raises(ValueError, match=reason):
+            check(altered)
 
 
 @pytest.mark.parametrize(
@@ -57,8 +61,8 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees):
     folder = tmp_path / case
     report = _export_case(folder, feed, SOURCE, SOURCE.head)
 
-    def check():
-        CHECK(folder, GOLD[case], feed.digest, SOURCE.head)
+    def check(path=folder):
+        CHECK(path, GOLD[case], feed.digest, SOURCE.head)
 
     check()
     assert report["result"] == "COMPLETE" and report["open"] == {}
@@ -102,3 +106,14 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees):
     if case == "restart":
         base = (ROOT / "tests/golden/replay.sha256").read_text().splitlines()[0].split()
         assert GOLD[case][:2] == base[1:]
+        tamper(folder, "engine", "UPDATE driver SET report=x'7b7d'", "sealed report", check)
+        tamper(folder, "venue", "DELETE FROM slots WHERE rowid=1", "venue slots", check)
+        tamper(folder, "venue", "UPDATE slots SET used=1 WHERE rowid=1", "venue slots", check)
+        tamper(
+            folder,
+            "venue",
+            "UPDATE evaluations SET quality='MISSING' WHERE rowid=1",
+            "venue evaluations",
+            check,
+        )
+        tamper(folder, "venue", "UPDATE meta SET pair='other'", "store pair", check)
