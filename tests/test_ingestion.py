@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from trading.data import ingestion
-from trading.data.ingestion import Request, ingest, query
+from trading.data.ingestion import Request, ingest, query, query_known_at
 from trading.data.synthetic import generate_synthetic
 from trading.data.upstox_mock import HISTORY, MockClient, MockError, Reply
 from trading.data.upstox_pilot import ReadBudget
@@ -93,12 +93,98 @@ def test_crash_before_manifest(tmp_path, monkeypatch):
     assert len(query(tmp_path, save(tmp_path), as_of=AT)) == 8
 
 
-def test_correction_is_explicit_and_old_version_stays_readable(tmp_path):
+def test_correction_publication_and_provenance(tmp_path):
+    old = save(tmp_path, reply(), reply(B), plan=(A, B))
+    changed = A.model_copy(update={"edition": 2})
+    response = reply(volume=500, at=AT + M)
+    new = ingest(
+        tmp_path,
+        (changed, B),
+        client(response),
+        supersedes=old,
+        as_of=AT + M,
+        published_at=AT + 2 * M,
+        now_ms=0,
+    )
+    original = query(tmp_path, old, as_of=AT)
+    assert original[0].volume == 100
+    assert query_known_at(tmp_path, new, as_of=AT - M) == ()
+    for when in (AT, AT + M, AT + 2 * M - timedelta(microseconds=1)):
+        assert query_known_at(tmp_path, new, as_of=when) == original
+        assert query(tmp_path, new, as_of=when) == ()
+        with pytest.raises(ValueError, match="cutoff"):
+            ingestion.query_for_backtest(tmp_path, new, expected=(changed, B), as_of=when)
+    updated = query_known_at(tmp_path, new, as_of=AT + 2 * M)
+    assert updated == ingestion.query_for_backtest(
+        tmp_path, new, expected=(B, changed), as_of=AT + 2 * M
+    )
+    assert updated[8:] == original[8:]
+    for row in updated[:8]:
+        assert row.edition == 2 and row.price_basis == "RAW"
+        assert row.retrieved_at == AT + M and row.published_at == AT + 2 * M
+        assert row.supersedes == old and row.payload_sha256 == ingestion._digest(response.body)
+        assert (
+            row.source_id == DATA.source.source_id
+            and row.source_sha256 == DATA.source.source_sha256
+        )
+        assert row.mapping_version == ingestion._digest(ingestion._encode(A.instrument))
+    assert updated[0].volume == 500
+    third = changed.model_copy(update={"edition": 3})
+    latest = ingest(
+        tmp_path,
+        (third, B),
+        client(reply(volume=800, at=AT + 3 * M)),
+        as_of=AT + 3 * M,
+        supersedes=new,
+        now_ms=0,
+    )
+    assert query_known_at(tmp_path, latest, as_of=AT) == original
+    assert query_known_at(tmp_path, latest, as_of=AT + 2 * M) == updated
+    assert query_known_at(tmp_path, latest, as_of=AT + 3 * M)[0].volume == 800
+
+
+@pytest.mark.parametrize("received", [AT, AT - M])
+def test_reject_repeated_or_backdated_receipt(tmp_path, received):
     old = save(tmp_path, reply())
     changed = A.model_copy(update={"edition": 2})
-    new = save(tmp_path, reply(volume=500), plan=(changed,))
-    assert query(tmp_path, old, as_of=AT)[0].volume == 100
-    assert query(tmp_path, new, as_of=AT)[0].volume == 500
+    with pytest.raises(ValueError, match="retrieval"):
+        ingest(
+            tmp_path, (changed,), client(reply(at=received)), as_of=AT + M, now_ms=0, supersedes=old
+        )
+    assert len(list(tmp_path.glob("*/part.json"))) == 1
+
+
+def test_correction_requires_explicit_ordered_predecessor(tmp_path):
+    old = save(tmp_path, reply())
+    changed = A.model_copy(update={"edition": 2})
+    with pytest.raises(ValueError, match="predecessor"):
+        save(tmp_path, reply(), plan=(changed,))
+    with pytest.raises(ValueError, match="publication"):
+        ingest(tmp_path, (changed,), client(), as_of=AT, now_ms=0, supersedes=old)
+    with pytest.raises(ValueError, match="next edition"):
+        ingest(
+            tmp_path,
+            (A.model_copy(update={"edition": 3}),),
+            client(),
+            as_of=AT + M,
+            now_ms=0,
+            supersedes=old,
+        )
+    with pytest.raises(ValueError, match="roster"):
+        ingest(tmp_path, (changed, B), client(), as_of=AT + M, now_ms=0, supersedes=old)
+
+
+def test_price_basis_per_instrument(tmp_path):
+    adjusted = B.model_copy(update={"price_basis": "ADJUSTED"})
+    with pytest.raises(ValueError, match="Mixed price"):
+        save(tmp_path, plan=(A, adjusted))
+    beta = adjusted.model_copy(update={"instrument": DATA.instruments[1]})
+    version = save(tmp_path, reply(), reply(beta), plan=(A, beta))
+    rows = query_known_at(tmp_path, version, as_of=AT)
+    assert {(r.instrument_id, r.price_basis) for r in rows} == {
+        ("syn:ALPHA", "RAW"),
+        ("syn:BETA", "ADJUSTED"),
+    }
 
 
 @pytest.mark.parametrize("name", ["part.json", "minutes.parquet", "manifest.json"])
@@ -330,3 +416,32 @@ def test_legacy_archive_has_no_invented_assessment(tmp_path):
         ingestion.query_for_backtest(tmp_path, legacy, expected=(A,), as_of=AT)
     with pytest.raises(ValueError, match="partition mismatch"):
         query(tmp_path, version, as_of=AT)
+
+
+def test_pre_rc310_snapshot_remains_inspectable(tmp_path):
+    import pyarrow.parquet as pq
+
+    version = save(tmp_path, reply())
+    part_path = next(tmp_path.glob("*/part.json"))
+    parquet = part_path.with_name("minutes.parquet")
+    table = pq.ParquetFile(parquet).read().drop(["price_basis", "payload_sha256"])
+    pq.write_table(table, parquet)
+    part = json.loads(part_path.read_bytes())
+    for key in ("published_at", "price_basis", "payload_sha256"):
+        del part[key]
+    part["sha256"] = ingestion._digest(parquet.read_bytes())
+    part_path.write_bytes(ingestion.canonical_json(part))
+    manifest = json.loads((tmp_path / f"v-{version}" / "manifest.json").read_bytes())
+    del manifest["published_at"], manifest["supersedes"]
+    manifest["parts"] = [part]
+    raw = ingestion.canonical_json(manifest)
+    legacy = ingestion._digest(raw)
+    target = tmp_path / f"v-{legacy}"
+    target.mkdir()
+    (target / "manifest.json").write_bytes(raw)
+    row = query(tmp_path, legacy, as_of=AT)[0]
+    assert row.price_basis is row.published_at is row.payload_sha256 is None
+    with pytest.raises(ValueError, match="publication"):
+        query_known_at(tmp_path, legacy, as_of=AT)
+    with pytest.raises(ValueError, match="publication"):
+        ingestion.query_for_backtest(tmp_path, legacy, expected=(A,), as_of=AT)

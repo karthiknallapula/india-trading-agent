@@ -170,8 +170,8 @@ CLEAN and REVIEW sessions become immutable Parquet checkpoints after exact
 read-back. Unexplained missing minutes, other audit errors and failed
 requests stop publication. No instrument day is silently dropped. A retry
 verifies existing checkpoints and fetches only missing ones. A changed
-source or reference creates a separate checkpoint. Increment the request's
-`edition` to fetch a correction under identical references. An unchanged
+source or reference creates a separate checkpoint. Use the correction procedure
+below to revise an existing edition. An unchanged
 request deliberately reuses its first verified response.
 
 For a documented missing minute, include a `GapEvidence` in the request's
@@ -189,7 +189,7 @@ establish earlier market availability. Older versions remain readable.
 
 Use `recorded_parts(root, version)` to inspect each checkpoint's original
 `quality`, including audit version, status, expected minutes and warnings.
-Legacy parts return `quality=None`. The quality CLI and `snapshot_report`
+Parts predating RC-3.9 return `quality=None`. The quality CLI and `snapshot_report`
 apply current rules without changing those records. Archive inspection
 through `query` does not run current quality rules.
 
@@ -204,6 +204,48 @@ Use a trusted local filesystem and one writer. Directory renames isolate
 interrupted writes. Power-loss durability, malicious replacement, remote
 downloads and large-scale streaming queries are outside this rehearsal.
 Queries materialize the selected snapshot in memory.
+
+### RC-3.10 correction history (AUD-08)
+
+For synthetic requests, declare `price_basis="RAW"` (the default) or
+`"ADJUSTED"`. The caller supplies this label. The archive does no price
+conversion and rejects mixed bases for one instrument. Each returned minute
+carries the source ID and digest, the instrument reference digest as its
+mapping version, the original response SHA-256, receipt time, basis, edition,
+publication time and predecessor snapshot ID.
+
+For a correction, pass the previous version as `supersedes`, keep the full
+roster and increment each changed request's edition by one. The source and
+basis must stay the same. Changed responses must arrive strictly later than
+their predecessors. Publication defaults to the archive cutoff and must
+follow the previous publication. Use the actual simulated publication time
+when it differs from the cutoff. Keep that time fixed on retries.
+
+```python
+from trading.data.ingestion import ingest, query_known_at
+
+revised = request.model_copy(update={"edition": request.edition + 1})
+latest = ingest(
+    root,
+    (revised,),
+    client,
+    now_ms=tick,
+    as_of=cutoff,
+    published_at=publication,
+    supersedes=previous_version,
+)
+rows = query_known_at(root, latest, as_of=decision_time)
+```
+
+`query_known_at` follows only the pinned chain and returns the last published
+snapshot at the requested instant, or no rows before the first publication.
+Keep all predecessor directories. Publication here means availability in
+the local archive. It cannot establish earlier exchange availability.
+`query` inspects a specific version by receipt time and withholds corrected
+snapshots until publication. The backtest gate always requires the selected
+snapshot to have been published. Pre-RC-3.10 archives remain inspectable
+with unknown basis and publication time. Use a fresh root to reingest them
+with recorded provenance before point-in-time or backtest use.
 
 ## M2.5.3 historical membership and survivorship checks
 

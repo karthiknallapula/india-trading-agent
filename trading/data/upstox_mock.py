@@ -1,5 +1,6 @@
 """Closed, in-memory Upstox REST rehearsal. No socket, secret or transport injection."""
 
+import hashlib
 import json
 import re
 from collections import deque
@@ -39,6 +40,14 @@ class HistoricalMinute:
     prices: tuple[Decimal, Decimal, Decimal, Decimal]
     volume: int
     retrieved_at: datetime
+    payload_sha256: str | None = None
+    price_basis: str | None = None
+    source_id: str | None = None
+    source_sha256: str | None = None
+    mapping_version: str | None = None
+    edition: int | None = None
+    published_at: datetime | None = None
+    supersedes: str | None = None
 
 
 def _key(symbol):
@@ -222,7 +231,11 @@ class MockClient:
             raise MockError("TRANSIENT")
         if reply.status != 200:
             raise MockError("HTTP_REJECTED")
-        return _decode(reply, parse)
+        result = _decode(reply, parse)
+        if operation == "minute_history":
+            digest = hashlib.sha256(reply.body).hexdigest()
+            return tuple(replace(row, payload_sha256=digest) for row in result)
+        return result
 
     def quotes(self, symbols: tuple[str, ...], now_ms: int):
         if type(symbols) is not tuple or not 1 <= len(symbols) <= 500:
