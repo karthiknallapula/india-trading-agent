@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import ssl
@@ -194,3 +195,88 @@ def test_successful_get_is_fixed(monkeypatch):
     assert conn.request.call_args.kwargs["headers"]["Authorization"] == b"Bearer " + TOKEN
     assert not conn.auto_open
     conn.close.assert_called_once()
+
+
+def test_reader_tls_context():
+    context = reader._context()
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert not context.hostname_checks_common_name
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+
+def run_offline(monkeypatch, root, data):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return AT.astimezone(tz)
+
+    monkeypatch.setattr(pilot, "datetime", Clock)
+    monkeypatch.setenv("LOCALAPPDATA", str(root))
+    monkeypatch.setattr(pilot.sys, "argv", ["pilot", "run"])
+    monkeypatch.setattr(pilot.sys, "platform", "win32")
+    child = Mock(return_value=SimpleNamespace(returncode=0, stdout=data))
+    monkeypatch.setattr(pilot.subprocess, "run", child)
+    with pytest.raises(SystemExit) as exc:
+        pilot.main()
+    child.assert_called_once()
+    return exc.value.code
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_local_evidence(monkeypatch, tmp_path, capsys, duplicate):
+    lines = payload().splitlines()
+    if duplicate:
+        name, encoded = lines[1].split()
+        body = json.loads(base64.b64decode(encoded))
+        rows = body["data"]["candles"]
+        rows.append(rows[0])
+        body["message"] = TOKEN.decode()
+        lines[1] = name + b" " + base64.b64encode(json.dumps(body).encode())
+    code = run_offline(monkeypatch, tmp_path, b"\n".join(lines))
+    assert code == (2 if duplicate else 1)
+    out = capsys.readouterr().out
+    status = "BLOCKED" if duplicate else "REVIEW"
+    assert status in out.splitlines()[0]
+    assert "responses verified" not in out.lower()
+    [path] = (tmp_path / "IndiaTradingAgent").iterdir()
+    raw = path.read_bytes()
+    assert TOKEN not in raw and TOKEN.decode() not in out and b'"candles"' not in raw
+    doc = json.loads(raw)
+    assert path.name == f"pilot-{doc['run_id']}.json"
+    assert path.name in out and doc["batch_received_utc"] == AT.isoformat()
+    assert doc["host"] == reader.HOST and doc["api_version"] == "v3"
+    for item, line in zip(doc["responses"], lines, strict=True):
+        name, encoded = line.split()
+        assert item["instrument"] == name.decode()
+        assert item["path"] == reader._path(name.decode())
+        assert item["sha256"] == hashlib.sha256(base64.b64decode(encoded)).hexdigest()
+        bad = duplicate and name == b"INFY"
+        assert item["parse"] == ("INVALID_RESPONSE" if bad else "OK")
+    summary = doc["quality"]["summary"]
+    assert summary["status"] == status
+    assert summary["expected_minutes"] == 9375
+    assert summary["valid_minutes"] == (7500 if duplicate else 9375)
+    assert summary["errors"] == ({"INVALID_RESPONSE": 5} if duplicate else {})
+    assert len(doc["quality"]["sessions"]) == 25
+    for session in doc["quality"]["sessions"]:
+        bad = duplicate and session["instrument_id"] == "INFY"
+        assert session["status"] == ("BLOCKED" if bad else "REVIEW")
+
+
+def test_all_invalid_bodies_are_redacted(monkeypatch, tmp_path, capsys):
+    data = b"".join(s.encode() + b" " + base64.b64encode(TOKEN) + b"\n" for s in reader.SAMPLE)
+    assert run_offline(monkeypatch, tmp_path, data) == 2
+    [path] = tmp_path.rglob("pilot-*.json")
+    assert TOKEN not in path.read_bytes()
+    assert TOKEN.decode() not in capsys.readouterr().out
+    assert json.loads(path.read_bytes())["quality"]["summary"]["session_counts"] == {"BLOCKED": 25}
+
+
+def test_failed_publish_leaves_no_partial_report(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(pilot.os, "fsync", Mock(side_effect=OSError(TOKEN.decode())))
+    assert run_offline(monkeypatch, tmp_path, payload()) == 2
+    assert not list((tmp_path / "IndiaTradingAgent").iterdir())
+    result = capsys.readouterr()
+    assert not result.out and TOKEN.decode() not in result.err
+    assert "could not be saved" in result.err

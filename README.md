@@ -80,11 +80,31 @@ even after interruption. Use one PC with an accurate clock and no other
 API clients. If quota state is unknown, wait 31 minutes before starting.
 Never delete quota state to force a retry.
 
-A complete response still yields REVIEW for unverified ticks. BLOCKED
-(exit 2) indicates quality errors. Transport or parsing failure exits
-without publishing a report. Keep all output private. Raw candles stay
-in process memory and are excluded from the synthetic store. No account,
-portfolio, order, streaming or subscription operation is implemented here.
+### RC-3.8 pilot results (AUD-09)
+
+Read the first line and capture PowerShell's `$LASTEXITCODE` immediately
+after `run`, before `forget` changes it.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | CLEAN, reserved for a report without warnings or errors. |
+| 1 | REVIEW, the best possible result with unverified dated ticks. Inspect additional warnings individually. |
+| 2 | BLOCKED, or the pilot could not complete or save the report. |
+
+Each complete five-response batch writes a private
+`%LOCALAPPDATA%\IndiaTradingAgent\pilot-<run_id>.json` file, including
+BLOCKED results. It contains the quality report, UTC batch receipt time,
+source host, API and schema versions, five request paths, parse outcomes
+and a SHA-256 digest of each response body. A malformed response blocks
+all five sessions for that stock with INVALID_RESPONSE. The other stocks
+still receive their own assessments. A transport failure or incomplete
+helper output produces no report. Never retry automatically.
+
+Keep all output private. Raw candles stay in memory. Digests alone cannot
+reconstruct the data. The fixed grid checks connectivity and coverage only.
+Rights, provenance, dated instrument and calendar checks remain prerequisites
+for real-data ingestion. No account, portfolio, order, streaming or subscription
+operation is implemented here.
 
 Offline checks: `uv run --locked pytest -q tests/test_connectivity.py`.
 Windows CI exercises a unique disposable test credential with dummy bytes.

@@ -173,6 +173,14 @@ def _get(symbol, context, token):
         total.cancel()
 
 
+def _context():
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.hostname_checks_common_name = False
+    context.load_default_certs()
+    return context
+
+
 def main():
     if (
         sys.platform != "win32"
@@ -194,10 +202,7 @@ def main():
         )
     ):
         return 10
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.hostname_checks_common_name = False
-    context.load_default_certs()
+    context = _context()
     token = _vault("read")
     directory = Path(os.environ["LOCALAPPDATA"]) / "IndiaTradingAgent"
     if not directory.is_absolute() or directory.is_symlink() or directory.is_junction():

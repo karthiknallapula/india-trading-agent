@@ -3,17 +3,22 @@
 import argparse
 import base64
 import hashlib
+import json
+import os
 import subprocess
 import sys
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
+from trading.domain.encoding import canonical_json
 from trading.domain.reference import IST
 
 from ..analytics_reader import __main__ as reader
-from ..history_quality import MINUTE, _audit_grid
+from ..history_quality import MINUTE, Audit, Finding, _audit_grid
 from ..quality_report import QualityReport, SessionReport
-from ..upstox_mock import Reply, _decode, _minutes
+from ..upstox_mock import MockError, Reply, _decode, _minutes
 
 DAYS = tuple(date.fromisoformat(reader.FIRST) + timedelta(days=i) for i in range(5))
 FAILURES = {
@@ -32,39 +37,98 @@ def _parse(body, symbol, cutoff):
 
 
 def report(payload: bytes, cutoff: datetime):
+    return _batch(payload, cutoff)[0]
+
+
+def _batch(payload: bytes, cutoff: datetime):
     """The batch completion time is a conservative retrieval bound, never publication."""
     if cutoff.utcoffset() is None or cutoff <= datetime.combine(DAYS[-1], time(15, 30), IST):
         raise ValueError("Invalid cutoff")
     sessions = []
+    responses = []
     digest = hashlib.sha256()
     for symbol, line in zip(reader.SAMPLE, payload.splitlines(), strict=True):
         name, encoded = line.split(b" ", 1)
         if name != symbol.encode():
             raise ValueError("Unexpected sample")
         body = base64.b64decode(encoded, validate=True)
-        digest.update(hashlib.sha256(body).digest())
-        rows = _parse(body, symbol, cutoff)
+        fingerprint = hashlib.sha256(body)
+        digest.update(fingerprint.digest())
+        try:
+            rows = _parse(body, symbol, cutoff)
+        except MockError:
+            rows = None
+        responses.append(
+            dict(
+                instrument=symbol,
+                path=reader._path(symbol),
+                sha256=fingerprint.hexdigest(),
+                parse="INVALID_RESPONSE" if rows is None else "OK",
+            )
+        )
         for day in DAYS:
             opening = datetime.combine(day, time(9, 15), IST).astimezone(UTC)
-            slots = tuple(opening + i * MINUTE for i in range(375))
-            daily = tuple(row for row in rows if row.start.date() == day)
-            audit = _audit_grid(
-                daily,
-                symbol,
-                day.isoformat(),
-                opening,
-                cutoff,
-                (slots,),
-                {(slot, 1) for slot in slots},
-                (1,),
-                None,
-                None,
-            )
+            if rows is None:
+                # Keep the expected denominator without claiming individual slots were missing.
+                audit = Audit(
+                    symbol,
+                    day.isoformat(),
+                    cutoff,
+                    (1,),
+                    375,
+                    0,
+                    0,
+                    (Finding(opening, 375, "INVALID_RESPONSE"),),
+                    (),
+                )
+            else:
+                slots = tuple(opening + i * MINUTE for i in range(375))
+                daily = tuple(row for row in rows if row.start.date() == day)
+                audit = _audit_grid(
+                    daily,
+                    symbol,
+                    day.isoformat(),
+                    opening,
+                    cutoff,
+                    (slots,),
+                    {(slot, 1) for slot in slots},
+                    (1,),
+                    None,
+                    None,
+                )
             key = reader._path(symbol) + "#" + day.isoformat()
             sessions.append(SessionReport(day, 1, hashlib.sha256(key.encode()).hexdigest(), audit))
-    return QualityReport(
+    quality = QualityReport(
         "upstox-history-v3", digest.hexdigest(), None, "upstox-connectivity", tuple(sessions)
     )
+    return quality, responses
+
+
+def _save(quality, responses, cutoff):
+    directory = Path(os.environ.get("LOCALAPPDATA", "")) / "IndiaTradingAgent"
+    if not directory.is_absolute() or directory.is_symlink() or directory.is_junction():
+        raise ValueError("Unsafe evidence directory")
+    directory.mkdir(exist_ok=True)
+    run_id = uuid4().hex
+    target = directory / f"pilot-{run_id}.json"
+    evidence = canonical_json(
+        dict(
+            schema_version=1,
+            run_id=run_id,
+            batch_received_utc=cutoff.astimezone(UTC).isoformat(),
+            host=reader.HOST,
+            api_version="v3",
+            responses=responses,
+            quality=json.loads(quality.json_bytes()),
+        )
+    )
+    with NamedTemporaryFile(dir=directory, delete_on_close=False) as temp:
+        temp.write(evidence)
+        temp.flush()
+        os.fsync(temp.fileno())
+        temp.close()
+        Path(temp.name).replace(target)
+    return target.name
 
 
 def main():
@@ -85,19 +149,36 @@ def main():
             check=False,
         )
         if result.returncode:
-            sys.exit(FAILURES.get(result.returncode, "Helper stopped. No automatic retry."))
+            print(
+                FAILURES.get(result.returncode, "Helper stopped. No automatic retry."),
+                file=sys.stderr,
+            )
+            sys.exit(2)
         if not run:
             print(
                 "Local credential updated." if command == "store" else "Local credential removed."
             )
             return
-        quality = report(result.stdout, datetime.now(UTC))
+        cutoff = datetime.now(UTC)
+        quality, responses = _batch(result.stdout, cutoff)
     except (OSError, subprocess.SubprocessError, ValueError, ArithmeticError):
-        sys.exit("Pilot stopped. No report. Check transport and response format locally.")
-    print(quality.markdown())
-    print("Five history responses verified. Dated tick sizes remain unverified.")
-    if quality.status == "BLOCKED":
+        print(
+            "Pilot stopped. No report. Check transport and response format locally.",
+            file=sys.stderr,
+        )
         sys.exit(2)
+    try:
+        filename = _save(quality, responses, cutoff)
+    except (OSError, ValueError):
+        print(
+            "Pilot stopped. Evidence could not be saved. Do not retry automatically.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    print(quality.markdown())
+    print("Local evidence", filename)
+    print("Assumed regular sessions. Dated tick checks unavailable. No trading approval.")
+    sys.exit({"CLEAN": 0, "REVIEW": 1, "BLOCKED": 2}[quality.status])
 
 
 if __name__ == "__main__":
