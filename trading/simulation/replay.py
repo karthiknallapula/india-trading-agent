@@ -26,7 +26,7 @@ from .events import Decision
 from .guarded import GuardedReplay
 from .matching import Band, Market
 from .port import LOCAL, require_capabilities
-from .risk import Limits
+from .risk import Limits, proposal
 from .run import RunSpec, h
 from .stores import stamp
 
@@ -200,15 +200,16 @@ class Session:
         self.spec = scenario.run
         self.session = scenario.market.session
         self.clock = self.spec.clock
+        self.clock.validate_activation_window(self.session, self.spec.strategy.ttl_seconds)
         self.end = self.session.close_at + US * (
             self.clock.allowance_us + self.clock.max_delivery_us + self.spec.reconcile_timeout_us
         )
         self.registry = StrategyRegistry()
         self.registry.register(self.spec.strategy, rsi_fixture)
         self.symbols = sorted(i.instrument_id for i in feed.dataset.instruments)
-        self.candles = [
+        self.candles = tuple(
             c for c in feed.dataset.candles if c.context.session_id == self.session.session_id
-        ]
+        )
         self.decisions = set(self.clock.schedule(self.session))
         self.cutoffs = {}
         for g in self.session.segments:
@@ -315,6 +316,19 @@ class Session:
             state_version=h("position", symbol, pos),
         )
 
+    def block_activations(self, reason, *, all_pending=False):
+        """Record each veto and remove its queue entry in the caller's transaction."""
+        j = self.j
+        rows = j.db.execute(
+            "SELECT rowid,body FROM activations WHERE ? OR due<=? ORDER BY due,rowid",
+            (all_pending, stamp(j.now)),
+        ).fetchall()
+        for rowid, body in rows:
+            check = EntryCheck.model_validate_json(body)
+            keys, p = proposal(self.spec, check.candidate, j.limits.version)
+            j.record(p, keys, check.original.snapshot_id, reason)
+            j.db.execute("DELETE FROM activations WHERE rowid=?", (rowid,))
+
     def view(self):
         j = self.j
         held = tuple(s for s in self.symbols if j.position(s))
@@ -345,7 +359,7 @@ class Session:
             with j.write():
                 j.block("SCANNER_FAILURE")
                 j.log("RUN", "SCANNER_FAILURE." + type(exc).__name__)
-                j.db.execute("DELETE FROM activations")
+                self.block_activations("SCANNER_FAILURE", all_pending=True)
             j.monitor()
             return None
         allowed = {row.instrument_id: row.directions for row in report.rows}
@@ -425,7 +439,7 @@ class Session:
             checks.append(
                 check.model_copy(update={"state": self.state(symbol), "state_as_of": j.now})
             )
-            rows = select_as_of(self.feed.dataset.candles, check.candidate.created_at, symbol)
+            rows = select_as_of(self.candles, check.candidate.created_at, symbol)
             if rows:
                 bars[symbol] = rows[-1]
         j.activate_batch(
@@ -460,7 +474,7 @@ class Session:
         plan = j.monitor()
         if plan.reason:
             with j.write():
-                j.db.execute("DELETE FROM activations WHERE due<=?", (stamp(at),))
+                self.block_activations(plan.reason)
         elif not j.db.execute("SELECT 1 FROM blocks WHERE code='SCANNER_FAILURE'").fetchone():
             if at in self.decisions:
                 self.decide()

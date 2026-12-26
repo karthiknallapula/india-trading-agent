@@ -146,6 +146,79 @@ os._exit(73)
     assert logs[0] == logs[1]
 
 
+def test_anchor_uses_current_session_when_ids_sort_backwards(tmp_path):
+    data = generate_session()
+    names = {"paired-5": "paired-9", "paired-6": "paired-10"}
+
+    def rename(item):
+        return item.model_copy(update={"session_id": names[item.session_id]})
+
+    data = replace(
+        data,
+        sessions=tuple(map(rename, data.sessions)),
+        candles=tuple(c.model_copy(update={"context": rename(c.context)}) for c in data.candles),
+    )
+    feed = FrozenFeed(publish_dataset(tmp_path / "data", data))
+    s = Session(tmp_path / "run", feed, paired(feed, COMMIT))
+    try:
+        assert s.session.session_id == "paired-10"
+        s.play(until=s.session.open_at + timedelta(minutes=3, seconds=3))
+        assert [
+            json.loads(v)["reason"] for (v,) in s.j.db.execute("SELECT verdict FROM decisions")
+        ] == ["AUTHORIZED", "AUTHORIZED"]
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize(
+    "clock,reason",
+    [
+        ({"latency_us": 10_000_000}, "TTL"),
+        ({"latency_us": 10_000_001}, "TTL"),
+        ({"cadence_seconds": 5, "latency_us": 5_000_000}, "cadence"),
+        ({"lag_us": 59_000_000}, "snapshot"),
+    ],
+)
+def test_impossible_activation_rejected_before_creation(tmp_path, feed, clock, reason):
+    p = paired(feed, COMMIT)
+    run = p.run.model_copy(update={"clock": p.run.clock.model_copy(update=clock)})
+    root = tmp_path / "invalid"
+    with pytest.raises(ValueError, match=reason):
+        Session(root, feed, replace(p, run=run))
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("latency", [0, 9_999_999])
+def test_valid_activation_boundaries(tmp_path, feed, latency):
+    p = paired(feed, COMMIT)
+    clock = p.run.clock.model_copy(update={"latency_us": latency})
+    s = Session(tmp_path, feed, replace(p, run=p.run.model_copy(update={"clock": clock})))
+    try:
+        s.play(until=s.session.open_at + timedelta(minutes=3, seconds=2, microseconds=latency))
+        assert [
+            json.loads(v)["reason"] for (v,) in s.j.db.execute("SELECT verdict FROM decisions")
+        ] == ["AUTHORIZED", "AUTHORIZED"]
+        assert not s.j.db.execute("SELECT 1 FROM activations").fetchone()
+    finally:
+        s.close()
+
+
+def test_mixed_activation_windows_keep_viable_ticks(tmp_path, feed):
+    p = paired(feed, COMMIT)
+    # Decisions at :59 expire at activation. Those at :29 can still activate.
+    clock = p.run.clock.model_copy(update={"cadence_seconds": 30, "lag_us": 29_000_000})
+    s = Session(tmp_path, feed, replace(p, run=p.run.model_copy(update={"clock": clock})))
+    try:
+        s.play(until=s.session.open_at + timedelta(minutes=3, seconds=30))
+        reasons = [
+            json.loads(v)["reason"]
+            for (v,) in s.j.db.execute("SELECT verdict FROM decisions ORDER BY seq")
+        ]
+        assert reasons[-2:] == ["AUTHORIZED", "AUTHORIZED"]
+    finally:
+        s.close()
+
+
 def test_profiles(tmp_path, feed):
     p = paired(feed, COMMIT)
     assert p.run.experiment != paired(feed, COMMIT, fees="B").run.experiment
@@ -196,6 +269,29 @@ def test_seal_requires_exact_venue_schedule(tmp_path, feed):
         s.close()
 
 
+def assert_blocked_activations(s, reason):
+    expected = {
+        r[0]
+        for r in s.j.db.execute(
+            "SELECT projected FROM research WHERE at=(SELECT max(at) FROM research)"
+        )
+    }
+    assert len(expected) == 2
+    events = [json.loads(line)["payload"] for line in s.j.stores.lines()]
+    blocked = [
+        e["decision"]
+        for e in events
+        if e["kind"] == "VERDICT" and e["state"] == "BLOCKED" and e["reason"] == reason
+    ]
+    assert sorted(blocked) == sorted(expected)
+    records = s.j.db.execute("SELECT proposal,verdict FROM decisions").fetchall()
+    assert len(records) == 2
+    for proposal, verdict in records:
+        assert json.loads(proposal)["decision_key"] in expected
+        assert json.loads(verdict)["reason"] == reason
+        assert not json.loads(verdict)["allowed"]
+
+
 @pytest.mark.parametrize("phase", ["activation", "held"])
 def test_scanner_failure_preserves_deadlines(tmp_path, feed, monkeypatch, phase):
     from trading.simulation import replay
@@ -224,6 +320,8 @@ def test_scanner_failure_preserves_deadlines(tmp_path, feed, monkeypatch, phase)
         s.close()
     s = Session(tmp_path, feed, spec, resume=True)
     try:
+        if phase == "activation":
+            assert_blocked_activations(s, "SCANNER_FAILURE")
         result = s.play()
         assert calls == [True]
         assert result["slots"] == 48 and result["open"] == {}
@@ -249,6 +347,7 @@ def test_capacity_overflow_at_activation(tmp_path, feed, monkeypatch):
         s.step(s.next_at())
         assert not s.j.db.execute("SELECT 1 FROM activations").fetchone()
         assert not s.j.db.execute("SELECT 1 FROM outbox").fetchone()
+        assert_blocked_activations(s, "SCAN_SKIPPED_CAPACITY")
         assert s.j.db.execute("SELECT code FROM blocks").fetchone()[0] == "CAPACITY_EXCEEDED"
         assert s.j.db.execute(
             "SELECT symbol FROM control_log WHERE reason='SCAN_SKIPPED_CAPACITY'"

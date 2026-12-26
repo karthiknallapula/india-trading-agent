@@ -66,6 +66,23 @@ class Clock(ReplayClock):
             if g.kind == SegmentKind.CONTINUOUS:
                 yield from self.decisions(g.open_at, g.close_at)
 
+    def validate_activation_window(self, session: MarketSession, ttl_seconds: int):
+        """Reject impossible clocks while allowing individual ticks to expire."""
+        if self.latency_us >= min(ttl_seconds, self.cadence_seconds) * 1_000_000:
+            raise ValueError("Activation latency must be shorter than strategy TTL and cadence")
+        latency = timedelta(microseconds=self.latency_us)
+        scheduled = False
+        for segment in session.segments:
+            if segment.kind != SegmentKind.CONTINUOUS:
+                continue
+            for tick in self.decisions(segment.open_at, segment.close_at):
+                scheduled = True
+                expiry = tick + MIN - (tick - segment.open_at) % MIN
+                if tick + latency < min(expiry, segment.close_at):
+                    return
+        if scheduled:
+            raise ValueError("Activation latency exhausts every snapshot window")
+
     def deadlines(self, session: MarketSession):
         close = final_close(session)
         return close - 15 * MIN, close - 10 * MIN, close - 2 * MIN

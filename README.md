@@ -1136,6 +1136,23 @@ verification is integrated. Automated position sizing, protection monitoring
 and liquidation actions belong to Step 3.5. News and filings remain optional
 timestamped research inputs. The synthetic RSI fixture does not consume them.
 
+### RC-3.14 replay activation (AUD-18 and AUD-20)
+
+The session driver selects anchor bars from the active session at the original
+decision time. Session IDs are opaque. The risk check still requires the exact
+completed minute and its matching snapshot evidence.
+
+Before opening a journal, the driver rejects activation latency at or beyond
+the strategy TTL or decision cadence. A schedule with decisions must leave at
+least one activation strictly before both snapshot expiry and segment close.
+Individual decisions can still expire. The entry order lifetime starts at
+working time and is independent of the strategy TTL.
+
+A scanner failure blocks all queued candidates. Capacity overflow blocks only
+those already due. For each discarded candidate the journal records the
+projected decision key and a blocked verdict with reason `SCANNER_FAILURE`
+or `SCAN_SKIPPED_CAPACITY` in the same transaction as queue removal.
+
 ### RC-3.13 entry funding and fee projections (AUD-15 and AUD-16)
 
 The synthetic gate reserves the entry commitment, its unbooked fees and
