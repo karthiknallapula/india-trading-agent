@@ -103,17 +103,10 @@ def proposal(run, c, policy):
 
 def anchor(market, original, bar, period):
     end = original.segment_open + ((original.as_of - original.segment_open) // MIN) * MIN
-    b = market.band(original.instrument_id, end - MIN, original.as_of, end)
-    if (
-        not b
-        or not bar
-        or bar.instrument_id != original.instrument_id
-        or bar.end_at != end
-        or not any(r.content_key == candle_key(bar) for r in original.inputs)
-    ):
+    if bar is None:
         raise Veto("INVALID_ANCHOR")
-    _, _, quality, _ = market.evidence(original.instrument_id, end - MIN, original.as_of, [bar])
-    if quality != "VALID":
+    _, bar, quality, _ = market.evidence(original.instrument_id, end - MIN, original.as_of, [bar])
+    if quality != "VALID" or not any(r.content_key == candle_key(bar) for r in original.inputs):
         raise Veto("INVALID_ANCHOR")
     atr = next(
         (

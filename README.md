@@ -945,6 +945,15 @@ then protective, reducing and entry priority. Ties use working time and order
 ID. A valid trigger cannot fill in its trigger bar. Unknown bands suppress
 inference, cancel entry remainders and preserve protective commitments.
 A lost exit slot leaves QUALIFIED_UNRESOLVED_BAND in the observed table.
+For each completed minute, the simulator selects the highest revision
+published by the cutoff and validates all observations at that revision.
+A malformed observation records INVALID_CANDLE with zero volume available
+for matching. It cannot trigger a stop, refresh a valuation or authorize
+an entry. The simulator preserves outstanding orders and advances to the
+next minute. Unresolved bands and halts keep their existing precedence.
+A later valid correction can inform a valuation without reopening a settled
+slot. An invalid revision number prevents ordering and is journaled as null.
+
 Review evaluations, allocations, active and interventions in venue.sqlite
 alongside journal, observed, positions and receipts in engine.sqlite.
 

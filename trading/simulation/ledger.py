@@ -315,15 +315,7 @@ class FundedReplay(Replay):
             if self.state()["finalized"]:
                 raise RuntimeError("Closed accounting session")
             for start in sorted(
-                {
-                    c.start_at
-                    for c in rows
-                    if c.instrument_id == symbol
-                    and c.context.session_id == self.market.session.session_id
-                    and c.interval_sec == 60
-                    and c.available_at <= self.now
-                    and c.end_at <= self.now
-                },
+                {c.start_at for c in self.market.visible_minutes(symbol, self.now, rows)},
                 reverse=True,
             ):
                 _, bar, quality, _ = self.market.evidence(symbol, start, self.now, rows)

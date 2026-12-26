@@ -342,3 +342,16 @@ def test_policy_pinned_across_restarts(tmp_path):
         pass
     with pytest.raises(ValueError):
         funded(tmp_path, policy("B"), False)
+
+
+def test_invalid_minute_cannot_refresh_mark_or_fill(tmp_path):
+    with funded(tmp_path) as j:
+        send(j, 4)
+        step(j, bar(60, vol=4))
+        bad = bar(120, ("100", "101", "99", "105"), revision=1)
+        assert step(j, bad) == ("INVALID_CANDLE", 0)
+        assert j.position(A) == 2
+        j.advance(at(242))
+        j.mark(A, [bar(120), bad, bar(121), bar(120, context=None)])
+        assert j.mark_for(A) == (D(100), False)
+        assert step(j, bar(180)) == ("VALID", 2)

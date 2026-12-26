@@ -1,10 +1,11 @@
 """Causal synthetic NSE cash matching rules. All quantities are shares."""
 
+from datetime import datetime
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from trading.domain.common import (
     Count,
@@ -70,6 +71,12 @@ class Band(Model):
         )
 
 
+class RejectedCandle(NamedTuple):
+    """Retain only safe metadata for the venue evaluation journal."""
+
+    revision: int | None
+
+
 class Market(Model):
     session: MarketSession
     bands: tuple[Band, ...]
@@ -110,29 +117,50 @@ class Market(Model):
                 return None
         return selected
 
+    def visible_minutes(self, instrument, cutoff, candles, *, start=None):
+        latest = cutoff - MIN
+        for c in candles:
+            if (
+                c.instrument_id == instrument
+                and getattr(c.context, "session_id", None) == self.session.session_id
+                and c.interval_sec == 60
+                and (start is None or c.start_at == start)
+                and isinstance(c.start_at, datetime)
+                and c.start_at.utcoffset() is not None
+                and c.start_at <= latest
+                and (start is not None or first_bar(self.session, c.start_at) == c.start_at)
+            ):
+                # An unusable publication timestamp cannot authorize a fallback.
+                if isinstance(c.available_at, datetime) and c.available_at.utcoffset() is not None:
+                    if c.available_at > cutoff:
+                        continue
+                yield c
+
     def evidence(self, instrument, start, cutoff, candles):
         if first_bar(self.session, start) != start:
             raise ValueError("Outside continuous minute")
-        end = start + MIN
-        band = self.band(instrument, start, cutoff, end)
-        rows = [
-            Candle.model_validate(c)
-            for c in candles
-            if c.instrument_id == instrument
-            and c.context.session_id == self.session.session_id
-            and c.interval_sec == 60
-            and c.start_at == start
-            and c.available_at <= cutoff
-            and c.end_at <= cutoff
-        ]
-        bar = max(rows, key=lambda c: c.revision, default=None)
+        band = self.band(instrument, start, cutoff, start + MIN)
+        rows = list(self.visible_minutes(instrument, cutoff, candles, start=start))
+        # Select before validation so a broken correction cannot resurrect an
+        # older price, and a superseded bad observation cannot poison a repair.
+        if any(type(c.revision) is not int or not 0 <= c.revision < 2**63 for c in rows):
+            bar = RejectedCandle(None)
+        else:
+            revision = max((c.revision for c in rows), default=None)
+            try:
+                rows = [Candle.model_validate(c) for c in rows if c.revision == revision]
+                bar = rows[0] if rows else None
+            except ValidationError:
+                bar = RejectedCandle(revision)
         if not band:
             return None, bar, "UNRESOLVED_BAND", 0
         if not band.trading:
             return band, bar, "HALTED", 0
         if not bar:
             return band, None, "MISSING", 0
-        if any(c != bar and c.revision == bar.revision for c in rows):
+        if isinstance(bar, RejectedCandle):
+            return band, bar, "INVALID_CANDLE", 0
+        if any(c != bar for c in rows):
             return band, bar, "CONFLICT", 0
         if not bar.is_complete:
             return band, bar, "INCOMPLETE", 0
@@ -143,6 +171,8 @@ class Market(Model):
         if not bar.volume:
             return band, bar, "ZERO_VOLUME", 0
         budget = (bar.volume * Fraction(self.participation) // band.lot) * band.lot
+        if budget >= 2**63:  # The venue persists the slot budget as a SQLite INTEGER.
+            return band, RejectedCandle(bar.revision), "INVALID_CANDLE", 0
         return band, bar, "VALID", budget
 
 

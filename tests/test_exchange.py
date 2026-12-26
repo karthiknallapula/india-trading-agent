@@ -111,6 +111,13 @@ def test_quotes(line):
     "updates,reason",
     [
         ({"volume": 0}, "ZERO_VOLUME"),
+        ({"volume": -1}, "INVALID_CANDLE"),
+        ({"volume": 2**64}, "INVALID_CANDLE"),
+        ({"available_at": None}, "INVALID_CANDLE"),
+        ({"end_at": at(180)}, "INVALID_CANDLE"),
+        ({"high": D("99")}, "INVALID_CANDLE"),
+        ({"close": D("NaN")}, "INVALID_CANDLE"),
+        ({"available_at": at(119)}, "INVALID_CANDLE"),
         ({"is_complete": False}, "INCOMPLETE"),
         ({"quality_flags": (QualityFlag.SUSPECT,)}, "SUSPECT"),
         ({"low": D("94")}, "INVALID_PRICE"),
@@ -421,3 +428,40 @@ def test_no_fill_at_band_touch(tmp_path):
         j.dispatch(ENTRY)
         assert step(j, bar(60, ("109.90",) * 4)) == ("VALID", 0)
         assert j.position(A) == 0
+
+
+def test_invalid_revision_visibility_and_recovery():
+    m = market()
+    bad = bar(60, vol=-1, revision=1, available_at=at(122) + US)
+    fixed = bar(60, revision=2, available_at=at(123))
+    for rows in ([bar(60), bad, fixed], [fixed, bad, bar(60)]):
+        assert m.evidence(A, at(60), at(122), rows)[2:] == ("VALID", 10)
+        assert m.evidence(A, at(60), at(122) + US, rows)[2:] == ("INVALID_CANDLE", 0)
+        assert m.evidence(A, at(60), at(123), rows)[2:] == ("VALID", 10)
+
+
+def test_invalid_minute_preserves_stop_and_does_not_trigger(tmp_path):
+    with replay(tmp_path) as j:
+        send(j, 4)
+        step(j, bar(60))
+        child = children(j)[0]
+        j.dispatch(child)
+        bad = bar(180, ("100", "99", "98", "100"))
+        assert step(j, bad) == ("INVALID_CANDLE", 0)
+        assert j.row(child)["reserved"] == 4
+        assert step(j, bar(240)) == ("VALID", 0)
+        assert step(j, bar(300, ("100", "101", "98", "100"))) == ("VALID", 0)
+        assert step(j, bar(360)) == ("VALID", 4)
+        assert j.position(A) == 0
+
+
+@pytest.mark.parametrize("revision", [None, -1, True, 2**63])
+def test_unorderable_revision_cannot_authorize_fallback(revision):
+    rows = [bar(60), bar(60, revision=revision)]
+    _, rejected, quality, budget = market().evidence(A, at(60), at(122), rows)
+    assert (rejected.revision, quality, budget) == (None, "INVALID_CANDLE", 0)
+
+
+def test_invalid_candle_does_not_hide_unknown_band():
+    m = market(bands=())
+    assert m.evidence(A, at(60), at(122), [bar(60, vol=-1)])[2:] == ("UNRESOLVED_BAND", 0)

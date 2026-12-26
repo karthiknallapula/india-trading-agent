@@ -601,3 +601,18 @@ def test_working_stop_without_a_match_bar_keeps_band_stress(tmp_path):
         assert c["trigger_bar"] == stamp(at(5220)) and c["match_bar"] is None
         assert c["breached"] and "COVERAGE_FAILURE" in status(j)
         assert j.balance().stress == unprotected
+
+
+def test_invalid_anchor_is_vetoed_before_hashing():
+    from types import SimpleNamespace
+
+    from trading.simulation.risk import anchor
+
+    snapshot = SimpleNamespace(
+        segment_open=T,
+        as_of=at(122),
+        instrument_id=A,
+        inputs=(SimpleNamespace(content_key="untrusted"),),
+    )
+    with pytest.raises(Veto, match="INVALID_ANCHOR"):
+        anchor(market(), snapshot, bar(60, quality_flags=None), 3)
