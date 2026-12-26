@@ -1298,10 +1298,29 @@ session can finish COMPLETE with these flags. Include its actual net
 result in performance summaries. Unchecked exits, unresolved exposure
 and integrity failures retain their existing classifications.
 
-Gross realized P&L is zero in each fixture. The locked short still owes four
+Gross realized P&L is zero in the three original fixtures. The locked short still owes four
 shares. The separate report stress of 40 uses the last in-session upper band
 and a 10% adverse move. The current band has expired at drain, so the live
 balance stress field is null. Stress is never booked as a trade or fee.
+
+### RC-3.16 acceptance evidence (AUD-23)
+
+The same export command also runs five scripts using the base market policy.
+The script name is in audit.json. The movement script has its own input
+manifest under `movement-input`. The other seven scripts share `input`.
+
+| Script | Change | Gross realized | Fees | Closing equity |
+| --- | --- | ---: | ---: | ---: |
+| movement | Four ALPHA shares short from 100 to 101 and four BETA shares long from 150 to 152 | +4 | 23.96 | 9,980.04 |
+| restart | Reopen with two queued decisions | 0 | 23.96 | 9,976.04 |
+| delay | Delay protective working reports by five seconds | 0 | 23.96 | 9,976.04 |
+| rms | External risk manager covers four ALPHA shares at 101 | −4 | 23.96 | 9,972.04 |
+| fee-b | Use fictional fee schedule B | 0 | 23.95 | 9,976.05 |
+
+All five end flat. COMPLETE means the session reconciled. The movement
+script still records a triggered, unfilled stop and the RMS script retains
+the external intervention. Neither event should be counted as a normal
+protective fill.
 
 ### RC-3.12 residual position stress (AUD-17)
 
@@ -1318,9 +1337,13 @@ total unknown (`null`). Flat sessions report zero. Open positions still
 require INCOMPLETE_CRITICAL, regardless of stress.
 
 Each case exports report.json, economic.jsonl, recovery.jsonl and audit.json
-alongside two local SQLite stores. Compare economic and report SHA-256 values
-in that order with tests/golden/replay.sha256 on both systems. Run IDs, source
-and recovery evidence remain separate. The restart test kills a subprocess
+alongside two local SQLite stores. The original three scripts use economic
+and report digests in `tests/golden/replay.sha256`. The five additional
+scripts use economic, report and recovery digests in that order in
+`tests/golden/acceptance.sha256`. The same three digests for process death
+after a venue fill commit are in `tests/golden/interrupted.sha256`.
+See [M1 exit checks](docs/m1-exit.md#reproduce-the-exit-checks) to compare
+two fresh exports. Use the original checker for older three-case exports. The restart test kills a subprocess
 after a completed decision pass and compares continuation with reconciliation
 at the same instant. An interrupted pass can be reconciled and sealed with Session.recover. Lower-level
 journal crash points are exercised separately. This bounded simulator provides

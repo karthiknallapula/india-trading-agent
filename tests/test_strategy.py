@@ -190,6 +190,22 @@ def test_activation_boundaries(path, early):
     assert check(clock, t).first_bar_start == T + timedelta(minutes=4)
     assert check(ReplayClock(latency_us=0), early.as_of, report=early).allowed
     assert check(ReplayClock(latency_us=0, lag_us=0), t).reason == "OFF_SCHEDULE"
+    assert (
+        clock.authorize(
+            c,
+            later.rows[0].snapshot,
+            at=t,
+            state_as_of=t,
+            state=state(),
+            strategy=c.strategy_version,
+            report=later,
+        ).reason
+        == "INVALID_EVIDENCE"
+    )
+    displaced = report(path, 183, held=(B, "syn:GAMMA"))
+    assert check(clock, t, report=displaced).reason == "WATCH_CHANGED"
+    reranked = report(path, 183, held=(B,))
+    assert check(clock, t, report=reranked).reason == "SCREEN_CHANGED"
     assert check(clock, t, report=early).reason == "STALE_CONTEXT"
     assert check(clock, t, state_as_of=early.as_of).reason == "STALE_CONTEXT"
     assert check(clock, t, state=state(A, LONG)).reason == "STATE_CHANGED"
@@ -203,6 +219,34 @@ def test_activation_boundaries(path, early):
     assert check(ReplayClock(latency_us=4_999_999), last.as_of, report=last).allowed
     fast = ReplayClock(cadence_seconds=2, lag_us=0, latency_us=0)
     assert check(fast, early.as_of + timedelta(seconds=2)).reason == "EXPIRED"
+
+
+def test_activation_without_a_full_remaining_minute(tmp_path):
+    data = generate_synthetic(extended=True)
+    current = data.sessions[-1]
+    close = T + timedelta(minutes=4)
+    segment = current.segments[0].model_copy(update={"close_at": close})
+    shortened = current.model_copy(update={"close_at": close, "segments": (segment,)})
+    data = replace(
+        data,
+        sessions=(*data.sessions[:-1], shortened),
+        candles=tuple(c for c in data.candles if c.end_at <= close),
+    )
+    path = publish_dataset(tmp_path, data)
+    original = report(path)
+    later = report(path, 183)
+    (candidate,) = registry().evaluate(original, state(), original.as_of)
+    result = ReplayClock(latency_us=1_000_000).authorize(
+        candidate,
+        original.rows[0].snapshot,
+        at=later.as_of,
+        state_as_of=later.as_of,
+        state=state(),
+        strategy=version(),
+        report=later,
+    )
+    assert result.reason == "NO_FULL_BAR"
+    assert result.first_bar_start is None
 
 
 def test_correction_at_activation(tmp_path):

@@ -2,6 +2,10 @@
 
 import argparse
 import platform
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -13,6 +17,76 @@ from .events import canonical
 from .provenance import capture
 from .replay import Session, paired
 
+CASES = ("base", "lock", "outage", "movement", "restart", "delay", "rms", "fee-b")
+
+
+def movement_dataset():
+    """Gap both instruments after entry, before the mandatory exit."""
+    data = generate_session()
+    gap = data.sessions[-1].open_at + timedelta(minutes=11)
+    rows = []
+    for c in data.candles:
+        if c.start_at >= gap:
+            price = Decimal(101 if c.instrument_id == "syn:ALPHA" else 152)
+            c = c.model_copy(
+                update=dict(
+                    open=price,
+                    high=price + Decimal("0.10"),
+                    low=price - Decimal("0.10"),
+                    close=price,
+                )
+            )
+        rows.append(c)
+    return replace(data, candles=tuple(rows))
+
+
+def _export_case(folder, feed, source, commit):
+    case = folder.name
+    if case not in CASES:
+        raise ValueError("Unknown acceptance script")
+    scenario = paired(
+        feed,
+        commit,
+        case=case if case in ("lock", "outage") else "base",
+        fees="B" if case == "fee-b" else "A",
+    )
+    if case == "delay":
+        limits = scenario.limits.model_copy(update={"working_delay_us": 5_000_000})
+        scenario = replace(scenario, limits=limits)
+        scenario = replace(
+            scenario, run=scenario.run.model_copy(update={"risk_profile": scenario.profiles()[0]})
+        )
+    if case == "restart":
+        with closing(Session(folder, feed, scenario)) as first:
+            first.play(until=first.session.open_at + timedelta(seconds=182))
+    with closing(Session(folder, feed, scenario, resume=case == "restart")) as run:
+        if case == "rms":
+            run.play(until=run.session.open_at + timedelta(seconds=362))
+            run.j.intervene("syn:ALPHA", Decimal(101))
+        report = run.play()
+        artifacts = {"report.json": canonical(report)}
+        for stream in ("economic", "recovery"):
+            artifacts[stream + ".jsonl"] = b"".join(run.j.stores.lines(stream))
+        hashes = {}
+        for name, data in artifacts.items():
+            (folder / name).write_bytes(data)
+            hashes[name] = sha256(data).hexdigest()
+        audit = dict(
+            instance=str(uuid4()),
+            script=case,
+            source=source.model_dump(),
+            commit=commit,
+            manifest=feed.digest,
+            system=platform.system(),
+            python=platform.python_version(),
+            spec=run.spec.model_dump(mode="json"),
+            experiment=run.spec.experiment,
+            hashes=hashes,
+        )
+        (folder / "audit.json").write_bytes(canonical(audit))
+        print(case, report["result"], hashes["economic.jsonl"])
+        return report
+
 
 def export(root, commit=None, published_tree=None):
     source = capture(Path(__file__).resolve().parents[2])
@@ -20,33 +94,9 @@ def export(root, commit=None, published_tree=None):
     source.require(commit, published_tree=published_tree)
     root.mkdir(parents=True, exist_ok=False)
     feed = FrozenFeed(publish_dataset(root / "input", generate_session()))
-    for case in ("base", "lock", "outage"):
-        folder = root / case
-        run = Session(folder, feed, paired(feed, commit, case=case))
-        try:
-            report = run.play()
-            artifacts = {"report.json": canonical(report)}
-            for stream in ("economic", "recovery"):
-                artifacts[stream + ".jsonl"] = b"".join(run.j.stores.lines(stream))
-            hashes = {}
-            for name, data in artifacts.items():
-                (folder / name).write_bytes(data)
-                hashes[name] = sha256(data).hexdigest()
-            audit = dict(
-                instance=str(uuid4()),
-                source=source.model_dump(),
-                commit=commit,
-                manifest=feed.digest,
-                system=platform.system(),
-                python=platform.python_version(),
-                spec=run.spec.model_dump(mode="json"),
-                experiment=run.spec.experiment,
-                hashes=hashes,
-            )
-            (folder / "audit.json").write_bytes(canonical(audit))
-            print(case, report["result"], hashes["economic.jsonl"])
-        finally:
-            run.close()
+    moved = FrozenFeed(publish_dataset(root / "movement-input", movement_dataset()))
+    for case in CASES:
+        _export_case(root / case, moved if case == "movement" else feed, source, commit)
 
 
 if __name__ == "__main__":

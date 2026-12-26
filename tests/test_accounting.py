@@ -178,7 +178,9 @@ def test_partial_order_and_recovery(tmp_path):
         assert j.balance().pending >= 600
         j.reconcile()
         a = j.balance()
-        assert a.fees == j.fees.cost("BUY", D(1000))
+        # Buy turnover 1,000. Brokerage 5, exchange and levies 0.0327,
+        # 18% GST on both, plus stamp duty 0.03. Only one order minimum.
+        assert a.fees == D("5.968586")
         assert a.cash == p.opening - p.fixed - 1000 - a.fees
         assert len(j.lots()) == 2
     with funded(tmp_path, p, False) as j:
@@ -310,7 +312,7 @@ def test_posting_rollback_and_restart(tmp_path, monkeypatch):
         assert not j.db.execute("SELECT * FROM turnover").fetchall()
     with funded(tmp_path, p, False) as j:
         j.deliver()
-        assert j.balance().fees == j.fees.cost("BUY", D(200))
+        assert j.balance().fees == D("5.9137172")
         assert j.balance().cash == p.opening - 200 - j.balance().fees
         assert j.db.execute("SELECT count(*) FROM journal WHERE kind='MARK'").fetchone()[0] == 1
 

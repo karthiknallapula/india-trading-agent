@@ -19,7 +19,7 @@ no market edge, executable prices, broker compatibility or live readiness.
 | Signed decisions and controls | Scanner, rule registry, activation and risk gate precede local dispatch. test_strategy, test_protection, test_simulation, test_replay. A held instrument can be monitored without being eligible for entry. |
 | Scenario costs | test_accounting includes a rational cost check, fee floors, order-level partial fills, FIFO, short collateral, loss halts and once-only rounding. Rates remain fictional. |
 | Execution and faults | test_exchange, test_journal and test_protection cover limit orders, liquidity, missing evidence, delayed reports, crash checkpoints, fencing, stops, deadline exits and reversals. test_replay checks integrated restart and failure status. |
-| Reproducible ledger | Run the two exports below. Independently sum signed fills and posting costs, check the closing marks, inspect both databases and compare the six existing golden fingerprints. |
+| Reproducible ledger | Run the two exports below. Independently sum signed fills and posting costs, check the closing marks, inspect both databases and compare the original and RC-3.16 reference digests. |
 | Real-data needs | N-09 and FR-32 require documented rights, source identity, coverage, calendars, reference history, corporate actions and time-of-availability evidence. The next section defines the handoff. |
 | No live route | Inspected project code, dependencies and entry points. ExecutionPort is a contract. SyntheticPort uses the local journal and venue. No broker transport, secret-backed dispatch, subscription or account connection is present. This is a source review, not OS-level isolation. |
 
@@ -99,7 +99,7 @@ checker compares recorded provenance and does not authenticate a source owner.
 | Band outage | QUALIFIED_UNRESOLVED_BAND | 4 | 23.96 | 9,976.04 | Flat with unresolved evidence |
 | Locked cover | INCOMPLETE_CRITICAL | 3 | 18.03 | 9,981.97 | ALPHA short four shares |
 
-Only the base session completes normally. The locked run has 40 of separate
+Of these three scripts, only the base session completes normally. The locked run has 40 of separate
 stress, no invented cover and no hypothetical stress debit. A higher closing
 equity in this case reflects fewer paid fills and does not indicate success.
 
@@ -114,3 +114,23 @@ hashes, terms and permitted use. Keep synthetic fixtures when rights are
 unclear. M3 requires licensed or otherwise permitted history and preregistered
 holdout rules. Broker contact, credentials, deployment, capital and live orders
 remain outside this review. External independent review is still outstanding.
+
+
+## RC-3.16 acceptance addendum
+
+The commands above now cover eight scripts. See the [additional outcomes](../README.md#rc-316-acceptance-evidence-aud-23).
+Keep old three-script exports with their original checker. Both new exports
+must include the separate movement manifest and all five additional scripts.
+
+The standard-library checker reconstructs ordinary execution evidence from
+venue fields and compares it with the economic fill and engine receipt.
+External RMS fills have no order intent. They must match finalized venue
+interventions by trade, instrument, signed quantity, price and timing.
+The checker also derives flat-book realized P&L from signed cash flows.
+The movement case requires an ALPHA loss of 4 and a BETA gain of 8.
+
+Run `uv run --locked pytest -q tests/test_acceptance.py tests/test_recovery.py`
+to exercise the reference digests, altered receipts, changed delivery times,
+reversed intervention quantities and interrupted recovery. The process-death
+case stops immediately after the first committed venue fill and must seal as
+INCOMPLETE_CRITICAL. It is separate from the completed-pass restart export.

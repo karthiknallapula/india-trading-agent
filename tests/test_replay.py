@@ -69,6 +69,12 @@ def check_frozen_session(tmp_path, feed, expected):
             finalize(s)
         if case == "base":
             asyncio.run(check_port(SyntheticPort(s.j)))
+            s.j.db.execute("SAVEPOINT tamper")
+            s.j.db.execute("UPDATE receipts SET evidence='altered'")
+            with pytest.raises(ValueError, match="Trade mismatch"):
+                verify(s, s.j.balance())
+            s.j.db.execute("ROLLBACK TO tamper")
+            s.j.db.execute("RELEASE tamper")
             s.j.db.execute("UPDATE receipts SET price='999'")
             with pytest.raises(ValueError, match="Trade mismatch"):
                 verify(s, s.j.balance())

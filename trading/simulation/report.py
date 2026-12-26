@@ -8,7 +8,7 @@ from hashlib import sha256
 from .accounting import exact
 from .events import CAP_CONTROLS, Fill, Final, MissedExit, Posting, canonical, parse_line
 from .matching import short_stress
-from .run import h
+from .run import external_id, h
 from .stores import stamp
 
 
@@ -19,6 +19,7 @@ def verify(session, b):
     cash = j.policy.opening
     fees = realized = posted = D(0)
     trades = {}
+    interventions = {}
     for line in j.stores.lines():
         r = parse_line(line)
         p = r.payload
@@ -26,9 +27,20 @@ def verify(session, b):
             posted += p.cash
             fees += sum(v for _, v in p.costs)
         if isinstance(p, Fill):
-            if r.trade in trades:
+            if r.trade in trades or r.trade in interventions:
                 raise ValueError("Duplicate economic fill")
-            trades[r.trade] = (r.intent, abs(p.quantity), p.price)
+            if r.intent is None:
+                interventions[r.trade] = (
+                    r.instrument,
+                    p.quantity,
+                    p.price,
+                    r.order,
+                    p.evidence,
+                    stamp(r.effective_at),
+                    stamp(r.evaluated_at),
+                )
+            else:
+                trades[r.trade] = (r.intent, abs(p.quantity), p.price, p.evidence)
             q = p.quantity
             cash -= q * p.price
             lots = inventory[r.instrument]
@@ -43,13 +55,39 @@ def verify(session, b):
                     lots[0] = (qty - take, price)
             if q:
                 lots.append((q, p.price))
-    for db, table in ((j.db, "receipts"), (j.venue.db, "deliveries")):
-        actual = {
-            t: (i, n, D(price))
-            for t, i, n, price in db.execute(f"SELECT trade,intent,qty,price FROM {table}")
-        }
-        if trades != actual:
-            raise ValueError("Trade mismatch")
+    receipts = {
+        t: (i, n, D(price), evidence)
+        for t, i, n, price, evidence in j.db.execute(
+            "SELECT trade,intent,qty,price,evidence FROM receipts"
+        )
+    }
+    deliveries = {
+        t: (i, n, D(price), h("execution", t, i, n, price, start, evaluated))
+        for t, i, n, price, start, evaluated in j.venue.db.execute(
+            "SELECT trade,intent,qty,price,start,evaluated FROM deliveries"
+        )
+    }
+    if trades != receipts or trades != deliveries:
+        raise ValueError("Trade mismatch")
+    external = {}
+    for row in j.venue.db.execute("SELECT rowid,* FROM interventions WHERE cursor IS NOT NULL"):
+        tid = external_id(j.stores.experiment, row["rowid"])
+        if row["trade"] != tid:
+            raise ValueError("Intervention identity mismatch")
+        n = row["quantity"]
+        if n:
+            price = D(row["price"])
+            external[tid] = (
+                row["instrument"],
+                n,
+                price,
+                h("rms", tid),
+                h("rms-fill", tid, n, price),
+                row["notice"],
+                row["final_at"],
+            )
+    if external != interventions:
+        raise ValueError("Intervention mismatch")
     if (
         cash - fees != b.cash
         or posted + j.policy.opening != b.cash
@@ -88,7 +126,7 @@ def verify(session, b):
                 )
     if marked is not None and marked != b.equity:
         raise ValueError("Marked equity mismatch")
-    return exposure, stress, len(trades)
+    return exposure, stress, len(trades) + len(interventions)
 
 
 def verify_schedule(session):

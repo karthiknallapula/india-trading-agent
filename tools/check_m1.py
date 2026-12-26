@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from datetime import datetime
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -19,22 +20,36 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def execution_digest(trade, intent, qty, price, start, evaluated):
+    """Reconstruct the v2 execution evidence directly from venue fields."""
+    fields = [trade, intent, qty, price, start, evaluated]
+    raw = json.dumps(["replay-v1", "sim-v2.execution", ["sequence", fields]], separators=(",", ":"))
+    return sha256(raw.encode("ascii")).hexdigest()
+
+
 def audit_case(folder, expected, manifest, commit):
     audit = json.loads((folder / "audit.json").read_bytes())
     check(audit["commit"] == commit and not audit["source"]["dirty"], "source")
     check(audit["manifest"] == manifest, "manifest")
-    for file in ("economic.jsonl", "report.json", "recovery.jsonl"):
+    files = ("economic.jsonl", "report.json", "recovery.jsonl")
+    for file in files:
         check(digest(folder / file) == audit["hashes"][file], file)
-    check([audit["hashes"][k] for k in ("economic.jsonl", "report.json")] == expected, "goldens")
+    check([audit["hashes"][k] for k in files[: len(expected)]] == expected, "goldens")
     log = (folder / "economic.jsonl").read_bytes()
     events = [json.loads(line) for line in log.splitlines()]
     report = json.loads((folder / "report.json").read_bytes())
-    check(report["case"] == folder.name and not report["issues"], "scenario")
+    market = folder.name if folder.name in ("lock", "outage") else "base"
+    check(
+        audit["script"] == folder.name and report["case"] == market and not report["issues"],
+        "scenario",
+    )
     check(len({e["id"] for e in events}) == len(events), "duplicate event")
     check(all(e["experiment"] == audit["experiment"] for e in events), "experiment")
     positions = Counter()
     marks = {}
     trades = {}
+    external = {}
+    flows = Counter()
     cash = posted = Fraction(10000)
     fees = Fraction(0)
     for e in events:
@@ -45,8 +60,19 @@ def audit_case(folder, expected, manifest, commit):
             price = Fraction(p["price"])
             positions[symbol] += q
             cash -= q * price
-            check(e["trade"] not in trades, "duplicate trade")
-            trades[e["trade"]] = (e["intent"], abs(q), price)
+            flows[symbol] -= q * price
+            trade = e["trade"]
+            check(trade not in trades and trade not in external, "duplicate trade")
+            if e["intent"] is None:
+                external[trade] = (
+                    symbol,
+                    q,
+                    price,
+                    datetime.fromisoformat(e["effective_at"]),
+                    datetime.fromisoformat(e["evaluated_at"]),
+                )
+            else:
+                trades[trade] = (e["intent"], abs(q), price, p["evidence"])
         elif e["kind"] == "POSTING":
             posted += Fraction(p["cash"])
             fees += sum(Fraction(v) for _, v in p["costs"])
@@ -54,7 +80,14 @@ def audit_case(folder, expected, manifest, commit):
             marks[symbol] = Fraction(p["price"])
     exposure = {s: q for s, q in positions.items() if q}
     balance = report["balance"]
-    check(exposure == report["open"] and len(trades) == report["trades"], "exposure or fills")
+    check(
+        exposure == report["open"] and len(trades) + len(external) == report["trades"],
+        "exposure or fills",
+    )
+    if not exposure:
+        check(sum(flows.values()) == Fraction(balance["realized"]), "realized")
+        if folder.name == "movement":
+            check(dict(flows) == {"syn:ALPHA": -4, "syn:BETA": 8}, "signed P&L")
     check(cash - fees == posted == Fraction(balance["cash"]), "cash")
     check(fees == Fraction(balance["fees"]) + Fraction(balance["fixed"]), "costs")
     equity = posted + sum(q * marks[s] for s, q in exposure.items())
@@ -66,17 +99,19 @@ def audit_case(folder, expected, manifest, commit):
         and final["evidence"] == [expected[1]],
         "final",
     )
-    for store, table in (("engine", "receipts"), ("venue", "deliveries")):
+    for store in ("engine", "venue"):
         uri = (folder / (store + ".sqlite")).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             check(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "integrity")
             check(not db.execute("PRAGMA foreign_key_check").fetchall(), "foreign keys")
-            actual = {
-                t: (i, q, Fraction(v))
-                for t, i, q, v in db.execute(f"SELECT trade,intent,qty,price FROM {table}")
-            }
-            check(actual == trades, table)
             if store == "engine":
+                receipts = {
+                    t: (i, q, Fraction(v), evidence)
+                    for t, i, q, v, evidence in db.execute(
+                        "SELECT trade,intent,qty,price,evidence FROM receipts"
+                    )
+                }
+                check(receipts == trades, "receipts")
                 check(db.execute("SELECT busy,final FROM driver").fetchall() == [(0, 1)], "seal")
                 check(not db.execute("SELECT 1 FROM activations").fetchone(), "activations")
                 check(not db.execute("SELECT 1 FROM outbox WHERE reserved>0").fetchone(), "pending")
@@ -94,6 +129,31 @@ def audit_case(folder, expected, manifest, commit):
                         stream,
                     )
             else:
+                deliveries = {
+                    t: (i, q, Fraction(v), execution_digest(t, i, q, v, start, at))
+                    for t, i, q, v, start, at in db.execute(
+                        "SELECT trade,intent,qty,price,start,evaluated FROM deliveries"
+                    )
+                }
+                check(deliveries == trades, "deliveries")
+                interventions = {
+                    t: (
+                        symbol,
+                        q,
+                        Fraction(v),
+                        datetime.fromisoformat(start),
+                        datetime.fromisoformat(at),
+                    )
+                    for t, symbol, q, v, start, at in db.execute(
+                        "SELECT trade,instrument,quantity,price,notice,final_at FROM interventions "
+                        "WHERE cursor IS NOT NULL AND quantity!=0"
+                    )
+                }
+                check(interventions == external, "interventions")
+                check(
+                    not db.execute("SELECT 1 FROM interventions WHERE cursor IS NULL").fetchone(),
+                    "pending intervention",
+                )
                 check(
                     db.execute("SELECT count(*) FROM evaluations").fetchone() == (48,), "schedule"
                 )
@@ -114,8 +174,8 @@ def audit_case(folder, expected, manifest, commit):
     return audit, report
 
 
-def manifest_digest(root):
-    files = list((root / "input").rglob("manifest.json"))
+def manifest_digest(root, name="input"):
+    files = list((root / name).rglob("manifest.json"))
     check(len(files) == 1, "expected one manifest")
     path = files[0]
     for artifact in json.loads(path.read_bytes())["artifacts"]:
@@ -128,15 +188,25 @@ def main():
     parser.add_argument("roots", nargs=2, type=Path)
     parser.add_argument("--commit", required=True)
     args = parser.parse_args()
-    golden = Path(__file__).resolve().parents[1] / "tests/golden/replay.sha256"
-    manifests = [manifest_digest(root) for root in args.roots]
-    check(manifests[0] == manifests[1], "manifest reproducibility")
-    rows = golden.read_text().splitlines()
+    golden = Path(__file__).resolve().parents[1] / "tests/golden"
+    manifests = {}
+    for name in ("input", "movement-input"):
+        first, second = [manifest_digest(root, name) for root in args.roots]
+        check(first == second, "manifest reproducibility")
+        manifests[name] = first
+    rows = (golden / "replay.sha256").read_text().splitlines()
     check(sorted(row.split()[0] for row in rows) == ["base", "lock", "outage"], "case coverage")
-    for row in rows:
+    extra = (golden / "acceptance.sha256").read_text().splitlines()
+    check(
+        sorted(row.split()[0] for row in extra) == ["delay", "fee-b", "movement", "restart", "rms"],
+        "supplemental coverage",
+    )
+    for row in rows + extra:
         case, *expected = row.split()
+        check(len(expected) == (3 if row in extra else 2), "golden fields")
+        manifest = manifests["movement-input" if case == "movement" else "input"]
         (a, r), (b, other) = [
-            audit_case(root / case, expected, manifests[0], args.commit) for root in args.roots
+            audit_case(root / case, expected, manifest, args.commit) for root in args.roots
         ]
         check(a["instance"] != b["instance"] and a["source"] == b["source"], "run provenance")
         check(r == other, "report mismatch")

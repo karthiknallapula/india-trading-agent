@@ -7,6 +7,7 @@ import sys
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,18 @@ s.play()
             row[0]
             for row in db.execute("SELECT line FROM streams WHERE stream='economic' ORDER BY seq")
         ]
+        if stage == "VENUE_COMMIT":
+            recovery = b"".join(
+                row[0]
+                for row in db.execute(
+                    "SELECT line FROM streams WHERE stream='recovery' ORDER BY seq"
+                )
+            )
+            hashes = [
+                sha256(data).hexdigest() for data in (b"".join(lines), canonical(report), recovery)
+            ]
+            golden = Path(__file__).parent / "golden/interrupted.sha256"
+            assert [stage, *hashes] == golden.read_text().split()
         assert parse_line(lines[-1]).payload.result == report["result"]
         assert sum(parse_line(line).payload.kind == "FINAL" for line in lines) == 1
     with pytest.raises(ValueError, match="checkpoint"):
