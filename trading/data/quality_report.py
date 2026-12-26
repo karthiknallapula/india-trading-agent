@@ -10,7 +10,7 @@ from pathlib import Path
 from trading.domain import Candle
 from trading.domain.encoding import canonical_json
 
-from .history_quality import ArchiveBar, Audit, audit_history
+from .history_quality import ArchiveBar, Audit
 from .ingestion import Request, _digest, _encode, _minute, _plan, _verified_snapshot
 from .upstox_mock import HistoricalMinute
 
@@ -132,14 +132,7 @@ def _report(plan, rows, cutoff, compare, version, scope):
         raise ValueError("Unexpected instrument day")
     sessions = []
     for req in plan:
-        audit = audit_history(
-            rows.get(req.key, ()),
-            source=req.source,
-            instrument=req.instrument,
-            session=req.session,
-            as_of=cutoff,
-            compare=compare,
-        )
+        audit = req.audit(rows.get(req.key, ()), cutoff, compare)
         sessions.append(
             SessionReport(req.session.trade_date, req.edition, _digest(_encode(req)), audit)
         )

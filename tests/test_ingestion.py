@@ -215,3 +215,118 @@ def test_report_cli(tmp_path, monkeypatch, capsys):
     main()
     report = json.loads(capsys.readouterr().out)
     assert report["version"] == version and report["summary"]["valid_minutes"] == 8
+
+
+def test_pinned_review_survives_policy_changes(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from trading.data import history_quality
+    from trading.data.quality_report import snapshot_report
+
+    response = reply()
+    body = json.loads(response.body)
+    body["data"]["candles"][-1][5] = 1010
+    version = save(
+        tmp_path, replace(response, body=json.dumps(body).encode()), reply(B), plan=(A, B)
+    )
+    first, second = ingestion.recorded_parts(tmp_path, version)
+    assert first.quality.status == "REVIEW" and second.quality.status == "CLEAN"
+    assert first.quality.audit_version == ingestion.AUDIT_VERSION
+    assert first.quality.warnings == (
+        history_quality.Finding(A.session.open_at + M, 1, "VOLUME_MOVE"),
+    )
+    assert save(tmp_path, plan=(B, A)) == version
+    with monkeypatch.context() as patch:
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("Archive inspection re-ran quality policy")
+
+        patch.setattr(ingestion, "audit_history", forbidden)
+        rows = query(tmp_path, version, as_of=AT)
+        assert len(rows) == 13 and rows[0].volume == 1010
+        assert ingestion.recorded_parts(tmp_path, version) == (first, second)
+    monkeypatch.setattr(history_quality, "_anomalies", lambda *args: ())
+    assert snapshot_report(tmp_path, version).status == "CLEAN"
+    with pytest.raises(ValueError, match="Recorded CLEAN"):
+        ingestion.query_for_backtest(tmp_path, version, expected=(A, B), as_of=AT)
+
+
+def test_backtest_requires_current_clean_and_full_roster(tmp_path, monkeypatch):
+    from trading.data import history_quality
+
+    version = save(tmp_path, reply())
+    rows = query(tmp_path, version, as_of=AT)
+    assert ingestion.query_for_backtest(tmp_path, version, expected=(A,), as_of=AT) == rows
+    with pytest.raises(ValueError, match="roster"):
+        ingestion.query_for_backtest(tmp_path, version, expected=(A, B), as_of=AT)
+    with pytest.raises(ValueError, match="cutoff"):
+        ingestion.query_for_backtest(tmp_path, version, expected=(A,), as_of=AT - M)
+    monkeypatch.setattr(
+        history_quality,
+        "_anomalies",
+        lambda slots, valid: (history_quality.Finding(slots[0], 1, "STRICTER_RULE"),),
+    )
+    assert query(tmp_path, version, as_of=AT) == rows
+    with pytest.raises(ValueError, match="Current CLEAN"):
+        ingestion.query_for_backtest(tmp_path, version, expected=(A,), as_of=AT)
+
+
+def gap_request(reason="NO_TRADE", at=AT, start=A.session.close_at - M):
+    gap = ingestion.GapEvidence(start=start, known_at=at, reason=reason, evidence_sha256="a" * 64)
+    return A.model_copy(update={"gaps": (gap,)})
+
+
+@pytest.mark.parametrize("reason", ["NO_TRADE", "CLOSURE", "SUSPENSION"])
+def test_documented_gap_is_visible_without_filling(tmp_path, reason):
+    from trading.data.quality_report import snapshot_report
+
+    req = gap_request(reason)
+    version = save(tmp_path, reply(trim=1), plan=(req,))
+    [part] = ingestion.recorded_parts(tmp_path, version)
+    assert part.request.gaps == req.gaps
+    assert part.quality.status == "REVIEW"
+    assert len(query(tmp_path, version, as_of=AT)) == 7
+    report = snapshot_report(tmp_path, version, expected=(req,))
+    assert report.summary()["warnings"] == {reason: 1}
+    assert report.summary()["expected_minutes"] == 8
+    assert report.summary()["valid_minutes"] == 7
+    with pytest.raises(ValueError, match="Recorded CLEAN"):
+        ingestion.query_for_backtest(tmp_path, version, expected=(req,), as_of=AT)
+
+
+@pytest.mark.parametrize(
+    "req",
+    [
+        gap_request(at=AT + M),
+        gap_request(at=A.session.open_at),
+        gap_request(start=A.session.open_at),
+        gap_request(start=A.session.close_at),
+        A.model_copy(update={"gaps": gap_request().gaps * 2}),
+    ],
+)
+def test_invalid_gap_evidence_never_publishes(tmp_path, req):
+    with pytest.raises(ValueError):
+        save(tmp_path, reply(trim=1), plan=(req,))
+    assert not list(tmp_path.iterdir())
+
+
+def test_legacy_archive_has_no_invented_assessment(tmp_path):
+    version = save(tmp_path, reply())
+    part_path = next(tmp_path.glob("*/part.json"))
+    part = json.loads(part_path.read_bytes())
+    assert "gaps" not in part["request"]
+    del part["quality"]
+    part_path.write_bytes(ingestion.canonical_json(part))
+    manifest = json.loads((tmp_path / f"v-{version}" / "manifest.json").read_bytes())
+    manifest["parts"] = [part]
+    raw = ingestion.canonical_json(manifest)
+    legacy = ingestion._digest(raw)
+    target = tmp_path / f"v-{legacy}"
+    target.mkdir()
+    (target / "manifest.json").write_bytes(raw)
+    assert len(query(tmp_path, legacy, as_of=AT)) == 8
+    assert ingestion.recorded_parts(tmp_path, legacy)[0].quality is None
+    with pytest.raises(ValueError, match="Recorded CLEAN"):
+        ingestion.query_for_backtest(tmp_path, legacy, expected=(A,), as_of=AT)
+    with pytest.raises(ValueError, match="partition mismatch"):
+        query(tmp_path, version, as_of=AT)

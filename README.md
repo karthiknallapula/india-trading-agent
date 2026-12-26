@@ -164,17 +164,41 @@ uses the same simulated tick for that call. On deferral, advance the clock
 and resubmit the plan with the same client and budget. Never reset a stopped
 client to force a retry. The caller owns restart quarantine and quota state.
 
-Each clean M2.5.1 session becomes an immutable Parquet checkpoint after an
-exact read-back. Gaps, warnings and failed requests stop the run. A retry
+### RC-3.9 archive quality (AUD-07)
+
+CLEAN and REVIEW sessions become immutable Parquet checkpoints after exact
+read-back. Unexplained missing minutes, other audit errors and failed
+requests stop publication. No instrument day is silently dropped. A retry
 verifies existing checkpoints and fetches only missing ones. A changed
 source or reference creates a separate checkpoint. Increment the request's
 `edition` to fetch a correction under identical references. An unchanged
 request deliberately reuses its first verified response.
 
+For a documented missing minute, include a `GapEvidence` in the request's
+`gaps` tuple. Supply the minute start, a reason (`NO_TRADE`, `CLOSURE` or
+`SUSPENSION`), the supporting record's SHA-256 and its `known_at` time.
+Use confirmation available from the minute close through the archive cutoff.
+The caller retains and verifies the supporting record. The synthetic archive
+checks the digest format, timing and slot match. An explained gap counts
+toward expected minutes, contributes no fabricated bar and requires REVIEW.
+
 Keep the returned SHA-256 version to pin the complete manifest, including
 its cutoff. Use `query(root, version, as_of=when)` to verify all parts and
 filter the verified Arrow tables in DuckDB by retrieval time. This cannot
 establish earlier market availability. Older versions remain readable.
+
+Use `recorded_parts(root, version)` to inspect each checkpoint's original
+`quality`, including audit version, status, expected minutes and warnings.
+Legacy parts return `quality=None`. The quality CLI and `snapshot_report`
+apply current rules without changing those records. Archive inspection
+through `query` does not run current quality rules.
+
+For future backtest input use
+`query_for_backtest(root, version, expected=requests, as_of=when)`.
+It requires an exact independently supplied roster, a visible snapshot and
+both recorded and current CLEAN assessments. REVIEW and legacy parts remain
+available for inspection only. This gate does not establish market publication
+time or authorize real data ingestion.
 
 Use a trusted local filesystem and one writer. Directory renames isolate
 interrupted writes. Power-loss durability, malicious replacement, remote

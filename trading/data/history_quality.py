@@ -144,17 +144,11 @@ def _anomalies(slots, valid):
         previous = current
 
 
-def audit_history(
-    rows: tuple[ArchiveBar | HistoricalMinute | Candle, ...],
-    *,
-    source: SourceRecord,
-    instrument: Instrument,
-    session: MarketSession,
-    as_of: datetime,
-    compare: tuple[int, ...] = (),
-) -> Audit:
-    """Audit closed slots through as_of. Pass every known revision and requested comparison bar."""
-    cutoff = _utc(as_of)
+# Bump when the rules for archived synthetic minutes change.
+AUDIT_VERSION = "history-quality-1"
+
+
+def _checked_references(source, instrument, session, cutoff):
     src = SourceRecord.model_validate(source)
     inst = Instrument.model_validate(instrument)
     day = MarketSession.model_validate(session)
@@ -176,6 +170,21 @@ def audit_history(
         or (inst.effective_to is not None and inst.effective_to < min(day.close_at, cutoff))
     ):
         raise ValueError("Unavailable or inactive session reference")
+    return inst, day
+
+
+def audit_history(
+    rows: tuple[ArchiveBar | HistoricalMinute | Candle, ...],
+    *,
+    source: SourceRecord,
+    instrument: Instrument,
+    session: MarketSession,
+    as_of: datetime,
+    compare: tuple[int, ...] = (),
+) -> Audit:
+    """Audit closed slots through as_of. Pass every known revision and requested comparison bar."""
+    cutoff = _utc(as_of)
+    inst, day = _checked_references(source, instrument, session, cutoff)
     if (
         type(compare) is not tuple
         or any(type(m) is not int or m not in WIDTHS[1:] for m in compare)
@@ -207,7 +216,7 @@ def audit_history(
         expected,
         widths,
         tick,
-        prov,
+        inst.provenance,
     )
 
 
