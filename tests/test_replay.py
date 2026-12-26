@@ -412,3 +412,77 @@ def test_loss_cap_does_not_mask_other_blocks(tmp_path, feed, unresolved):
         assert report["balance"]["finalized"] == (not unresolved)
     finally:
         s.close()
+
+
+@pytest.mark.parametrize(
+    "case,missing_band,expected",
+    [("base", False, D("39.80")), ("lock", False, D("79.80")), ("lock", True, None)],
+)
+def test_residual_long_stress(tmp_path, feed, case, missing_band, expected):
+    scenario = paired(feed, COMMIT, case=case)
+    *others, beta = scenario.market.bands
+    session = scenario.market.session
+    lock = session.open_at + timedelta(minutes=10)
+    bands = (
+        *others,
+        beta.model_copy(update={"until": lock}),
+        beta.model_copy(
+            update={
+                "published": lock,
+                "effective": lock,
+                "sell_locked": True,
+                "lower": D("140.05"),
+                "until": session.close_at - timedelta(minutes=1) if missing_band else beta.until,
+            }
+        ),
+    )
+    market = scenario.market.model_copy(update={"bands": bands})
+    s = Session(tmp_path, feed, replace(scenario, market=market))
+    try:
+        report = s.play()
+        final = parse_line(list(s.j.stores.lines())[-1]).payload
+        assert report["open"] == (
+            {"syn:ALPHA": -4, "syn:BETA": 4} if case == "lock" else {"syn:BETA": 4}
+        )
+        assert report["result"] == final.result == "INCOMPLETE_CRITICAL"
+        assert s.j.mark_for("syn:BETA") == (D(150), not missing_band)
+        assert report["stress"] == final.stress == expected
+        assert final.evidence == (sha256(canonical(report)).hexdigest(),)
+        assert report["balance"]["realized"] == 0
+    finally:
+        s.close()
+
+
+def test_partial_residual_stress_uses_current_band(tmp_path, feed, monkeypatch):
+    scenario = paired(feed, COMMIT)
+    alpha, beta = scenario.market.bands
+    change = scenario.market.session.open_at + timedelta(minutes=10)
+    # The next lower band has been announced, but is not effective yet.
+    later = beta.model_copy(update={"effective": change, "lower": D(145)})
+    market = scenario.market.model_copy(update={"bands": (alpha, beta, later)})
+    s = Session(tmp_path, feed, replace(scenario, market=market))
+    try:
+        s.play(until=s.session.open_at + timedelta(minutes=6, seconds=2))
+        balance = s.j.balance()
+        exposure, stress, _ = verify(s, balance)
+        assert exposure == {"syn:ALPHA": -4, "syn:BETA": 4}
+        assert stress == D(80)
+        mark_for = s.j.mark_for
+        for value in ((None, False), (D(150), False)):
+
+            def mark(symbol, value=value):
+                return value if symbol == "syn:BETA" else mark_for(symbol)
+
+            monkeypatch.setattr(s.j, "mark_for", mark)
+            assert verify(s, balance)[1] is None
+        monkeypatch.setattr(s.j, "mark_for", mark_for)
+        monkeypatch.setattr(s.j, "market", market.model_copy(update={"bands": (alpha,)}))
+        assert verify(s, balance)[1] is None
+        for floor, expected in [(150, D(40)), (151, None)]:
+            revised = beta.model_copy(update={"lower": D(floor), "previous": D(floor)})
+            monkeypatch.setattr(
+                s.j, "market", market.model_copy(update={"bands": (alpha, revised)})
+            )
+            assert verify(s, balance)[1] == expected
+    finally:
+        s.close()

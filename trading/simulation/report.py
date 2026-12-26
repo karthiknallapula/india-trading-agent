@@ -60,6 +60,8 @@ def verify(session, b):
     exposure = {}
     marked = b.cash
     stress = D(0)
+    # Recovery may seal a partial run before the closing band takes effect.
+    band_at = min(j.now, session.session.close_at - timedelta(microseconds=1))
     for symbol, lots in inventory.items():
         n = sum(q for q, _ in lots)
         if n != j.position(symbol) or lots != [(lot.quantity, lot.price) for lot in j.lots(symbol)]:
@@ -68,18 +70,22 @@ def verify(session, b):
             exposure[symbol] = n
             mark, fresh = j.mark_for(symbol)
             marked = None if marked is None or not fresh else marked + n * mark
-            if n < 0 and stress is not None:
-                band = j.market.band(
-                    symbol, session.session.close_at - timedelta(microseconds=1), j.now
-                )
-                loss = short_stress(
+            if stress is None:
+                continue
+            band = j.market.band(symbol, band_at, j.now)
+            if not fresh or band is None:
+                stress = None
+            elif n > 0:
+                # An inconsistent mark cannot establish downside to the lower band.
+                stress = stress + n * (mark - band.lower) if band.permits(mark) else None
+            else:
+                stress += short_stress(
                     -n,
                     -sum(q * p for q, p in lots),
-                    band.upper if band else None,
-                    mark if fresh else None,
+                    band.upper,
+                    mark,
                     session.scenario.stress_fraction,
                 )
-                stress = None if loss is None else stress + loss
     if marked is not None and marked != b.equity:
         raise ValueError("Marked equity mismatch")
     return exposure, stress, len(trades)

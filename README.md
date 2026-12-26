@@ -1225,6 +1225,20 @@ shares. The separate report stress of 40 uses the last in-session upper band
 and a 10% adverse move. The current band has expired at drain, so the live
 balance stress field is null. Stress is never booked as a trade or fee.
 
+### RC-3.12 residual position stress (AUD-17)
+
+The final report and FINAL event sum the stress of all remaining positions.
+Each long contributes shares times the difference between its fresh mark
+and the lower price band. For example, four shares marked at ₹150 with a
+₹140.05 floor contribute ₹39.80. A short with ₹40 of stress brings the
+total to ₹79.80. The short calculation is unchanged.
+
+The report uses the last in-session band at close, or the currently effective
+band for an interrupted session. A missing band, missing or stale mark, or
+a long mark outside the applicable band or tick grid makes the entire stress
+total unknown (`null`). Flat sessions report zero. Open positions still
+require INCOMPLETE_CRITICAL, regardless of stress.
+
 Each case exports report.json, economic.jsonl, recovery.jsonl and audit.json
 alongside two local SQLite stores. Compare economic and report SHA-256 values
 in that order with tests/golden/replay.sha256 on both systems. Run IDs, source
