@@ -271,7 +271,7 @@ def test_snapshot_coverage_scope(tmp_path):
 
     version = save(tmp_path, reply())
     saved = snapshot_report(tmp_path, version)
-    assert saved.status == "CLEAN" and saved.scope == "manifest-only"
+    assert saved.status == "COVERAGE_UNVERIFIED" and saved.scope == "manifest-only"
     assert saved.version == version and version in saved.markdown()
     checked = snapshot_report(tmp_path, version, expected=(B, A))
     assert checked.status == "BLOCKED" and checked.scope == "expected-plan"
@@ -298,8 +298,9 @@ def test_report_cli(tmp_path, monkeypatch, capsys):
 
     version = save(tmp_path, reply())
     monkeypatch.setattr("sys.argv", ["quality_report", str(tmp_path), version, "--json"])
-    main()
+    assert main() == 1
     report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["status"] == "COVERAGE_UNVERIFIED"
     assert report["version"] == version and report["summary"]["valid_minutes"] == 8
 
 
@@ -332,7 +333,7 @@ def test_pinned_review_survives_policy_changes(tmp_path, monkeypatch):
         assert len(rows) == 13 and rows[0].volume == 1010
         assert ingestion.recorded_parts(tmp_path, version) == (first, second)
     monkeypatch.setattr(history_quality, "_anomalies", lambda *args: ())
-    assert snapshot_report(tmp_path, version).status == "CLEAN"
+    assert snapshot_report(tmp_path, version, expected=(A, B)).status == "CLEAN"
     with pytest.raises(ValueError, match="Recorded CLEAN"):
         ingestion.query_for_backtest(tmp_path, version, expected=(A, B), as_of=AT)
 
@@ -445,3 +446,78 @@ def test_pre_rc310_snapshot_remains_inspectable(tmp_path):
         query_known_at(tmp_path, legacy, as_of=AT)
     with pytest.raises(ValueError, match="publication"):
         ingestion.query_for_backtest(tmp_path, legacy, expected=(A,), as_of=AT)
+
+
+def run_report(tmp_path, monkeypatch, version, plan=None, *, markdown=False):
+    from trading.data.quality_report import main
+
+    args = ["quality_report", str(tmp_path), version]
+    if plan is not None:
+        path = tmp_path / "expected.json"
+        path.write_text(
+            plan
+            if isinstance(plan, str)
+            else json.dumps([r.model_dump(mode="json") for r in plan]),
+            encoding="utf-8",
+        )
+        args.extend(["--expected", str(path)])
+    if not markdown:
+        args.append("--json")
+    monkeypatch.setattr("sys.argv", args)
+    return main()
+
+
+def test_cli_roster_and_missing_sessions(tmp_path, monkeypatch, capsys):
+    version = save(tmp_path, reply())
+    assert run_report(tmp_path, monkeypatch, version, markdown=True) == 1
+    assert "COVERAGE_UNVERIFIED" in capsys.readouterr().out.splitlines()[0]
+    assert run_report(tmp_path, monkeypatch, version, (A,)) == 0
+    clean = json.loads(capsys.readouterr().out)
+    assert clean["summary"]["status"] == "CLEAN"
+    assert clean["summary"]["coverage"] == "COMPLETE"
+    beta = A.model_copy(update={"instrument": DATA.instruments[1]})
+    plan = (B, beta, A)
+    assert run_report(tmp_path, monkeypatch, version, plan) == 2
+    report = json.loads(capsys.readouterr().out)
+    summary = report["summary"]
+    assert summary["status"] == "BLOCKED" and summary["coverage"] == "INCOMPLETE"
+    assert summary["errors"] == {"MISSING": 13}
+    assert summary["expected_minutes"] == 21 and summary["valid_minutes"] == 8
+    assert [s["in_snapshot"] for s in report["sessions"]] == [True, False, False]
+    assert run_report(tmp_path, monkeypatch, version, plan, markdown=True) == 2
+    out = capsys.readouterr().out
+    assert "BLOCKED" in out.splitlines()[0]
+    assert "Missing session | `syn:BETA`" in out and out.count("Missing session") == 2
+
+
+def test_cli_complete_review_and_absent_gap_session(tmp_path, monkeypatch, capsys):
+    req = gap_request()
+    version = save(tmp_path, reply(trim=1), plan=(req,))
+    assert run_report(tmp_path, monkeypatch, version, (req,)) == 1
+    summary = json.loads(capsys.readouterr().out)["summary"]
+    assert summary["status"] == "REVIEW" and summary["coverage"] == "COMPLETE"
+    assert summary["warnings"] == {"NO_TRADE": 1}
+    other = save(tmp_path, reply(B), plan=(B,))
+    assert run_report(tmp_path, monkeypatch, other, (req, B)) == 2
+    summary = json.loads(capsys.readouterr().out)["summary"]
+    assert summary["errors"] == {"MISSING": 8} and not summary["warnings"]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        "not-json",
+        "null",
+        "[]",
+        (A, A),
+        (B,),
+        (A.model_copy(update={"edition": 2}),),
+        "[" + A.model_dump_json().replace('"edition":1', '"edition":2,"edition":1') + "]",
+    ],
+)
+def test_cli_invalid_roster_no_fallback(tmp_path, monkeypatch, capsys, plan):
+    version = save(tmp_path, reply())
+    with pytest.raises(SystemExit) as exc:
+        run_report(tmp_path, monkeypatch, version, plan)
+    result = capsys.readouterr()
+    assert exc.value.code == 2 and not result.out and "error" in result.err

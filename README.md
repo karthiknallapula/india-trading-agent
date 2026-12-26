@@ -114,16 +114,43 @@ and [historical candles](https://upstox.com/developer/api-documentation/v3/get-h
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
-For an existing M2.5.4 store, substitute its directory and returned version.
 
-```sh
-uv run --locked python -m trading.data.quality_report ROOT VERSION
-uv run --locked python -m trading.data.quality_report ROOT VERSION --json
+### RC-3.11 independent roster checks (AUD-14)
+
+Save the full planned instrument days **before ingestion** as a UTF-8 JSON
+array of ingestion requests. Keep the original plan separate from the
+archive. Reconstructing it from the manifest would hide omissions.
+
+```python
+import json
+from pathlib import Path
+
+Path("expected.json").write_text(
+    json.dumps([request.model_dump(mode="json") for request in requests]), encoding="utf-8"
+)
 ```
 
-The CLI checks **manifest-only** coverage. It verifies the pinned manifest
-and every partition before reporting on the instrument days it contains.
-For an independent coverage check, supply the full expected request tuple.
+Use the store directory and pinned snapshot version for ROOT and VERSION.
+
+```sh
+uv run --locked python -m trading.data.quality_report ROOT VERSION --expected expected.json
+uv run --locked python -m trading.data.quality_report ROOT VERSION --expected expected.json --json
+```
+
+| Exit | Result |
+| --- | --- |
+| 0 | CLEAN with every expected instrument day present |
+| 1 | REVIEW or COVERAGE_UNVERIFIED |
+| 2 | BLOCKED, invalid inputs, conflicting requests or archive verification failure |
+
+Without `--expected`, the CLI verifies the stored partitions and reports
+COVERAGE_UNVERIFIED. Errors still take precedence and produce BLOCKED.
+JSON exposes roster coverage in `summary.coverage` and marks each session
+with `in_snapshot`. COMPLETE refers to roster membership only. A missing
+partition counts as INCOMPLETE even with documented minute gaps.
+An invalid roster stops the command without emitting a partial report.
+
+The Python API accepts the original request tuple directly.
 
 ```python
 from trading.data.quality_report import candidate_report, snapshot_report
@@ -139,8 +166,8 @@ print(checked.json_bytes().decode())
 
 Each expected instrument day contributes its closed continuous minutes.
 Missing days count in full. Duplicate observations never fill gaps. The
-overall status is BLOCKED for any error, REVIEW for warnings alone and
-CLEAN otherwise. For independently supplied aggregate bars, pass e.g.
+status with an independent plan is BLOCKED for any error, REVIEW for
+warnings alone and CLEAN otherwise. For independently supplied aggregate bars, pass e.g.
 `compare=(5,)` to the candidate report. A mismatch blocks the report even
 with all underlying minutes valid. Error counts describe findings, so
 several can apply to one minute. JSON preserves UTC timestamps, affected
