@@ -4,6 +4,8 @@ Private personal-trading research project. M1 offline research accepted. M2.4.3 
 
 See the [RC-3.4 audit follow-up](docs/rc-3.4.md) for revised stop risk, exit data quality, eligibility cancellation and checkpoint compatibility.
 
+See [RC-3.6 recovery](docs/rc-3.6.md) for schema 2, cancellation retries, interrupted passes and sealed reports.
+
 ## Safety boundary
 
 Research-only foundation. NSE cash equities only, both long and eligible intraday
@@ -1094,7 +1096,7 @@ alongside two local SQLite stores. Compare economic and report SHA-256 values
 in that order with tests/golden/replay.sha256 on both systems. Run IDs, source
 and recovery evidence remain separate. The restart test kills a subprocess
 after a completed decision pass and compares continuation with reconciliation
-at the same instant. An interrupted pass is refused by this driver. Lower-level
+at the same instant. An interrupted pass can be reconciled and sealed with Session.recover. Lower-level
 journal crash points are exercised separately. This bounded simulator provides
 no live execution, news feed, return forecast or evidence of profitability.
 

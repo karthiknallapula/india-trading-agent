@@ -7,9 +7,19 @@ from decimal import Decimal, localcontext
 from trading.execution.contracts import AuthorizedOrder, LookupResult
 
 from .clock import MIN, Work
-from .events import BLOCKS, Commitment, Fill, Incident, Order, Posting, Recovery, Verdict
+from .events import (
+    BLOCKS,
+    Commitment,
+    Fill,
+    Incident,
+    Order,
+    Posting,
+    Recovery,
+    Verdict,
+    recovery_only,
+)
 from .run import child_id, client_ref, entry_id, h, order_id, trade_id
-from .stores import Stores, atomic, stamp
+from .stores import Stores, atomic, new_pair, stamp
 from .venue_store import VenueStore, guard
 
 
@@ -30,16 +40,39 @@ class Journal:
         complete=True,
         hook=lambda stage: None,
         venue_factory=VenueStore,
+        checkpoint=None,
     ):
-        self.stores = Stores(
-            root, experiment, h("binding", manifest, clock, start), start, create=create
-        )
+        self.clock = clock
+        binding = h("binding", manifest, clock, start)
+        if create:
+            with new_pair(root) as staging:
+                self._open(
+                    Stores(staging, experiment, binding, start, create=True),
+                    venue_factory,
+                    hook,
+                    complete,
+                    checkpoint,
+                )
+                self.close()
+            self.stores = Stores(root, experiment, binding, start)
+            self.db = self.stores.engine
+            self.venue.db = self.stores.venue
+        else:
+            self._open(
+                Stores(root, experiment, binding, start), venue_factory, hook, complete, checkpoint
+            )
+
+    def _open(self, stores, venue_factory, hook, complete, checkpoint):
+        self.stores = stores
         self.db = self.stores.engine
 
         self.hook = hook
+        self._reconciling = False
         try:
-            self.venue = venue_factory(self.stores.venue, clock)
+            self.venue = venue_factory(self.stores.venue, self.clock)
             with atomic(self.db):
+                if checkpoint:
+                    checkpoint(self.db)
                 self.db.execute("UPDATE meta SET epoch=epoch+1")
                 self.epoch, t = self.db.execute("SELECT epoch,instant FROM meta").fetchone()
                 self.now = datetime.fromisoformat(t)
@@ -57,6 +90,11 @@ class Journal:
 
     @contextmanager
     def write(self):
+        # Publish a pending hold before any attempted work, even if that work rolls back.
+        if not self._reconciling and self.db.execute("SELECT 1 FROM deferred_block").fetchone():
+            with atomic(self.db):
+                guard(self.db, self.epoch, self.now)
+                self._publish_hold()
         with atomic(self.db):
             guard(self.db, self.epoch, self.now)
             yield
@@ -95,22 +133,47 @@ class Journal:
             if opening
             else "DELETE FROM blocks WHERE code=?"
         )
-        if self.db.execute(sql, (code,)).rowcount:
-            scope, release = BLOCKS[code]
-            n = self.db.execute("SELECT COALESCE(SUM(reserved),0) FROM outbox").fetchone()[0]
-            self.stores.append(
-                self.now,
-                Incident(
-                    kind="INCIDENT",
-                    scope=scope,
-                    code=code,
-                    release=release,
-                    transition="OPEN" if opening else "RESOLVED",
-                    evidence=(),
-                    unresolved=n,
-                ),
-                h("block", code),
-            )
+        if not self.db.execute(sql, (code,)).rowcount:
+            return
+        if code == "UNKNOWN_WRITE" and self._reconciling:
+            if opening:
+                self.db.execute("INSERT INTO deferred_block VALUES(?,?)", (code, stamp(self.now)))
+                self.audit("HOLD", "OPEN")
+                return
+            pending = self.db.execute("SELECT opened FROM deferred_block").fetchone()
+            if pending and recovery_only(
+                reconcile_only=True,
+                same_instant=pending[0] == stamp(self.now),
+                cleared=True,
+                affected_work=False,
+            ):
+                self.db.execute("DELETE FROM deferred_block")
+                self.audit("HOLD", "RESOLVED")
+                return
+            self._publish_hold()
+        self._incident(code, opening)
+
+    def _publish_hold(self):
+        if self.db.execute("DELETE FROM deferred_block").rowcount:
+            self._incident("UNKNOWN_WRITE", True)
+
+    def _incident(self, code, opening):
+        scope, release = BLOCKS[code]
+        n = self.db.execute("SELECT COALESCE(SUM(reserved),0) FROM outbox").fetchone()[0]
+        self.stores.append(
+            self.now,
+            Incident(
+                kind="INCIDENT",
+                scope=scope,
+                code=code,
+                release=release,
+                transition="OPEN" if opening else "RESOLVED",
+                evidence=(),
+                unresolved=n,
+            ),
+            h("block", code),
+            source=(opening, self.now),
+        )
 
     def order_event(self, o, status, **times):
         i = o.intent_id
@@ -131,6 +194,7 @@ class Journal:
             i,
             instrument=o.instrument_id,
             intent=i,
+            source=status,
             order=order_id(i)
             if status in ("ACCEPTED", "CANCELLED", "EXPIRED", "TRIGGERED_UNFILLED")
             else None,
@@ -140,7 +204,7 @@ class Journal:
     def reserve_amount(self, o, n):
         return n * o.limit
 
-    def reserve(self, o, reason):
+    def reserve(self, o, reason, trade=None):
         n = self.row(o.intent_id)["reserved"]
         with localcontext() as ctx:
             ctx.prec = 64
@@ -157,6 +221,7 @@ class Journal:
                     reason=reason,
                 ),
                 o.intent_id,
+                source=(reason, trade),
                 instrument=o.instrument_id,
                 intent=o.intent_id,
             )
@@ -268,7 +333,17 @@ class Journal:
         if not decline:
             self.venue.acknowledge_order(self.epoch, self.now, i)
 
+    def reconcile_cancels(self, proof):
+        return False
+
     def reconcile(self, *, complete=True, restart=False):
+        self._reconciling = True
+        try:
+            self._reconcile(complete, restart)
+        finally:
+            self._reconciling = False
+
+    def _reconcile(self, complete, restart):
         proof, orders, trades = self.venue.snapshot(self.epoch, self.now, complete=complete)
         with self.write():
             self.audit("RECONCILE", proof.outcome)
@@ -295,7 +370,7 @@ class Journal:
                 ):
                     self.block("SYSTEM_UNCERTAINTY")
                     return
-            unknown = False
+            unknown = self.reconcile_cancels(proof)
             for row in self.db.execute("SELECT * FROM outbox ORDER BY rowid").fetchall():
                 i = row["intent"]
                 if row["status"] != "SEND_STARTED":
@@ -447,7 +522,7 @@ class Journal:
             evaluated=datetime.fromisoformat(t["evaluated"]),
         )
         self.post_fill(ids, signed, price)
-        self.reserve(o, "FILL")
+        self.reserve(o, "FILL", tid)
         if o.purpose != "ENTRY":
             return True
         child = child_id(i, tid)

@@ -104,17 +104,16 @@ def verify_schedule(session):
         raise ValueError("Venue schedule mismatch")
 
 
-def finalize(session):
+def finalize(session, *, interrupted=False):
     j = session.j
-    if (
-        session.done != session.end
-        or j.db.execute("SELECT final OR busy FROM driver").fetchone()[0]
-    ):
+    busy, sealed, attempted = j.db.execute("SELECT busy,final,attempted FROM driver").fetchone()
+    if sealed or busy != int(interrupted) or (not interrupted and session.done != session.end):
         raise ValueError("Expected unsealed drain boundary")
-    verify_schedule(session)
+    if not interrupted:
+        verify_schedule(session)
     j.deliver()
     j.reconcile()
-    issues = []
+    issues = ["interrupted_pass"] if interrupted else []
     for db, name, query in (
         (j.db, "pending", "SELECT 1 FROM activations"),
         (
@@ -183,10 +182,17 @@ def finalize(session):
         episodes=[dict(r) for r in j.db.execute("SELECT * FROM episodes ORDER BY id")],
         slots=j.venue.db.execute("SELECT count(*) FROM evaluations").fetchone()[0],
     )
+    if interrupted:
+        report["interrupted_at"] = attempted
+        report["completed_through"] = stamp(session.done) if session.done else None
+        report["reserved"] = dict(
+            j.db.execute("SELECT intent,reserved FROM outbox WHERE reserved>0 ORDER BY intent")
+        )
     if controls:
         report["controls"] = list(controls)
     if missed:
         report["missed_exits"] = [slot.model_dump() for slot in missed]
+    encoded = canonical(report)
     with j.write():
         j.stores.append(
             j.now,
@@ -196,11 +202,11 @@ def finalize(session):
                 controls=controls,
                 missed_exits=missed,
                 unresolved=sum(map(abs, exposure.values())),
-                evidence=(sha256(canonical(report)).hexdigest(),),
+                evidence=(sha256(encoded).hexdigest(),),
                 stress=stress,
             ),
             h("final", j.stores.experiment),
             phase=5,
         )
-        j.db.execute("UPDATE driver SET final=1")
+        j.db.execute("UPDATE driver SET busy=0,final=1,report=?", (encoded,))
     return report

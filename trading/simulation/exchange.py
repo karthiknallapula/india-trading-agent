@@ -348,6 +348,7 @@ class Replay(Journal):
                     unresolved=0,
                 ),
                 key,
+                source=(opening, self.now),
                 instrument=symbol,
             )
 

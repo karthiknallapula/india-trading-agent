@@ -148,7 +148,7 @@ class SyntheticPort:
             return self.result("UNSUPPORTED")
         try:
             self.j.cancel_order(o)
-        except Fenced:
+        except (Fenced, RuntimeError):
             return self.result("UNKNOWN_SIDE_EFFECT")
         except ValueError:
             return self.result("INVALID")

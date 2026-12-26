@@ -18,6 +18,9 @@ from .run import cancel_id, client_ref, h, reduce_id
 from .stores import stamp
 
 SCHEMA = """
+CREATE TABLE cancel_outbox(
+ id TEXT PRIMARY KEY, target TEXT UNIQUE NOT NULL REFERENCES outbox(intent),
+ status TEXT NOT NULL, sent_epoch INTEGER NOT NULL, attempts INTEGER NOT NULL);
 CREATE TABLE working_receipts(intent TEXT PRIMARY KEY,reported TEXT NOT NULL);
 CREATE TABLE safety(symbol TEXT PRIMARY KEY,episode TEXT,reason TEXT,prior TEXT,
  normal INTEGER DEFAULT 0,deadline INTEGER DEFAULT 0,active TEXT);
@@ -54,6 +57,42 @@ class GuardedReplay(FundedReplay):
         if self.initializing:
             self.db.executescript(SCHEMA)
         super().reconcile(**opts)
+        if (
+            not opts.get("complete", True)
+            or self.db.execute(
+                "SELECT 1 FROM blocks WHERE code IN "
+                "('UNKNOWN_WRITE','SYSTEM_UNCERTAINTY','CONFLICTING_DUPLICATE')"
+            ).fetchone()
+        ):
+            return
+        for row in self.db.execute(
+            "SELECT target FROM cancel_outbox WHERE status='RETRY' ORDER BY id"
+        ).fetchall():
+            self.cancel_order(decode(self.row(row[0])))
+
+    def reconcile_cancels(self, proof):
+        unknown = False
+        for row in self.db.execute(
+            "SELECT * FROM cancel_outbox WHERE status!='TERMINAL' ORDER BY id"
+        ).fetchall():
+            key, target = row["id"], row["target"]
+            found = self.venue.db.execute(
+                "SELECT id FROM cancels WHERE target=?", (target,)
+            ).fetchone()
+            if found and found[0] == key:
+                status = "ACCEPTED"
+            elif (
+                found or row["status"] == "ACCEPTED" or row["sent_epoch"] >= proof.registered_epoch
+            ):
+                unknown = True
+                continue
+            else:
+                # Only a complete snapshot from a newer owner proves absence.
+                status = "RETRY"
+            if status != row["status"]:
+                self.db.execute("UPDATE cancel_outbox SET status=? WHERE id=?", (status, key))
+                self.audit("CANCEL_LOOKUP", status, (key,))
+        return unknown
 
     def orders(self, symbol=None, purpose=None):
         for r in self.db.execute("SELECT * FROM outbox WHERE reserved>0 ORDER BY rowid").fetchall():
@@ -219,6 +258,7 @@ class GuardedReplay(FundedReplay):
                 ),
                 keys.decision,
                 instrument=p.instrument_id,
+                source=reason,
                 phase=5,
             )
         return verdict
@@ -453,9 +493,17 @@ class GuardedReplay(FundedReplay):
 
     def cancel_order(self, o):
         i = o.intent_id
+        key = cancel_id(i, 1)
+        pending = self.db.execute("SELECT status FROM cancel_outbox WHERE id=?", (key,)).fetchone()
+        if pending and pending[0] == "SEND_STARTED":
+            self.reconcile()
+            if not self.cancelled(i):
+                raise RuntimeError("Unconfirmed cancellation")
+            return
+        if pending and pending[0] != "RETRY":
+            return
         if self.cancelled(i):
             return
-        key = cancel_id(i, 1)
         c = CancelRequest(
             intent_id=key,
             client_ref=client_ref(key),
@@ -467,13 +515,32 @@ class GuardedReplay(FundedReplay):
             reason="MONITOR",
         )
         with self.write():
-            if not self.capacity():
-                raise Veto("RATE_LIMIT")
-            self.db.execute(
-                "INSERT INTO writes(intent,at,kind) VALUES(?,?,'CANCEL')", (key, stamp(self.now))
-            )
-            self.order_event(o, "CANCEL_REQUESTED")
+            if pending:
+                if self.row(i)["status"] != "ACCEPTED":
+                    self.db.execute("UPDATE cancel_outbox SET status='TERMINAL' WHERE id=?", (key,))
+                    return
+                self.db.execute(
+                    """UPDATE cancel_outbox SET sent_epoch=?, attempts=attempts+1,
+                    status='SEND_STARTED' WHERE id=?""",
+                    (self.epoch, key),
+                )
+            else:
+                if not self.capacity():
+                    raise Veto("RATE_LIMIT")
+                self.db.execute(
+                    "INSERT INTO cancel_outbox VALUES(?,?,'SEND_STARTED',?,1)", (key, i, self.epoch)
+                )
+                self.db.execute(
+                    "INSERT INTO writes(intent,at,kind) VALUES(?,?,'CANCEL')",
+                    (key, stamp(self.now)),
+                )
+                self.order_event(o, "CANCEL_REQUESTED")
+            self.audit("SEND_STARTED", "CANCEL", (key,))
+        self.hook("CANCEL_COMMIT")
         self.venue.cancel(c, self.now)
+        self.hook("CANCEL_ACCEPTED")
+        with self.write():
+            self.db.execute("UPDATE cancel_outbox SET status='ACCEPTED' WHERE id=?", (key,))
 
     def coverage(self, symbol):
         totals = dict(PENDING=0, VERIFIED=0, TRIGGERED=0, UNKNOWN=0)
@@ -556,6 +623,7 @@ class GuardedReplay(FundedReplay):
                     i,
                     instrument=o.instrument_id,
                     intent=i,
+                    source=(status, self.now),
                     phase=3,
                 )
             if overdue or status == "UNKNOWN" or breached:

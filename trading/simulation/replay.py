@@ -1,7 +1,5 @@
 """Deterministic, single-session integration driver for fictional NSE cash fixtures."""
 
-import sqlite3
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal as D
@@ -186,7 +184,15 @@ class Session:
     """One writer. Resume only from a completed pass with a matching frozen input."""
 
     def __init__(
-        self, root: Path, feed: FrozenFeed, scenario: Scenario, *, resume=False, capabilities=LOCAL
+        self,
+        root: Path,
+        feed: FrozenFeed,
+        scenario: Scenario,
+        *,
+        resume=False,
+        capabilities=LOCAL,
+        hook=lambda stage: None,
+        _recover=False,
     ):
         require_capabilities(capabilities)
         scenario.validate(feed)
@@ -227,11 +233,22 @@ class Session:
         binding = h(
             "session", feed.digest, self.spec, scenario.market, scenario.policy, scenario.limits
         )
-        if resume:
-            uri = (root / "engine.sqlite").resolve().as_uri() + "?mode=ro"
-            with closing(sqlite3.connect(uri, uri=True)) as db:
-                if db.execute("SELECT busy,final FROM driver").fetchone() != (0, 0):
-                    raise ValueError("Not a resumable checkpoint")
+
+        def checkpoint(db):
+            # Executed in the engine writer transaction, before changing ownership.
+            if not resume:
+                db.execute("""CREATE TABLE driver(id INTEGER PRIMARY KEY,done TEXT,
+                    busy INTEGER NOT NULL,final INTEGER NOT NULL,attempted TEXT,report BLOB)""")
+                db.execute("INSERT INTO driver VALUES(1,NULL,0,0,NULL,NULL)")
+                db.execute("CREATE TABLE activations(due TEXT,body TEXT)")
+                db.execute(
+                    "CREATE TABLE research(at TEXT,symbol TEXT,original TEXT,projected TEXT)"
+                )
+            row = db.execute("SELECT * FROM driver WHERE id=1").fetchone()
+            if not row or row["final"] or row["busy"] != int(_recover):
+                raise ValueError("Not a resumable checkpoint")
+            self.done = datetime.fromisoformat(row["done"]) if row["done"] else None
+
         self.j = GuardedReplay(
             root,
             self.spec.experiment,
@@ -242,21 +259,20 @@ class Session:
             scenario.policy,
             scenario.limits,
             create=not resume,
+            hook=hook,
+            checkpoint=checkpoint,
         )
+
+    @classmethod
+    def recover(cls, root, feed, scenario):
+        """Reconcile a partial pass once. Never run strategy or resume trading."""
+        from .report import finalize
+
+        session = cls(root, feed, scenario, resume=True, _recover=True)
         try:
-            if not resume:
-                self.j.db.executescript("""CREATE TABLE driver(id INTEGER PRIMARY KEY,done TEXT,
-                    busy INTEGER NOT NULL,final INTEGER NOT NULL);
-                    INSERT INTO driver VALUES(1,NULL,0,0);
-                    CREATE TABLE activations(due TEXT,body TEXT);
-                    CREATE TABLE research(at TEXT,symbol TEXT,original TEXT,projected TEXT);""")
-            row = self.j.db.execute("SELECT * FROM driver").fetchone()
-            if row["busy"] or row["final"]:
-                raise ValueError("Not a resumable checkpoint")
-            self.done = datetime.fromisoformat(row["done"]) if row["done"] else None
-        except BaseException:
-            self.j.close()
-            raise
+            return finalize(session, interrupted=True)
+        finally:
+            session.close()
 
     def close(self):
         self.j.close()
@@ -426,13 +442,19 @@ class Session:
             raise ValueError("Out of sequence pass")
         j = self.j
         with j.write():
-            j.db.execute("UPDATE driver SET busy=1")
+            if not j.db.execute(
+                "UPDATE driver SET busy=1,attempted=? "
+                "WHERE id=1 AND busy=0 AND final=0 AND done IS ?",
+                (stamp(at), stamp(self.done) if self.done else None),
+            ).rowcount:
+                raise ValueError("Not a resumable checkpoint")
         j.advance(at)
         if at in self.cutoffs:
             start = self.cutoffs[at]
             # Settle the entire minute before any strategy or child can observe it.
             for symbol in self.symbols:
                 j.venue.settle(j.epoch, at, symbol, start, self.candles)
+                j.hook("VENUE_COMMIT")
             j.deliver()
             j.emit_marks()
         plan = j.monitor()
@@ -444,7 +466,7 @@ class Session:
                 self.decide()
             self.activate()
         with j.write():
-            j.db.execute("UPDATE driver SET busy=0,done=?", (stamp(at),))
+            j.db.execute("UPDATE driver SET busy=0,attempted=NULL,done=?", (stamp(at),))
         self.done = at
 
     def play(self, until=None):
