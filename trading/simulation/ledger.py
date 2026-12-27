@@ -16,6 +16,7 @@ from .accounting import (
     entry_budget,
     exact,
     exit_fees,
+    open_price_risk,
     open_risk,
     pledged,
 )
@@ -34,7 +35,7 @@ CREATE TABLE fifo(seq INTEGER PRIMARY KEY,instrument TEXT,trade TEXT UNIQUE,
 CREATE TABLE turnover(id TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE charges(id TEXT PRIMARY KEY,kind TEXT,amount TEXT);
 CREATE TABLE valuations(instrument TEXT PRIMARY KEY,bar_end TEXT,price TEXT,revision INTEGER);
-CREATE TABLE holds(intent TEXT PRIMARY KEY,price TEXT,lot INTEGER,tick TEXT);
+CREATE TABLE holds(intent TEXT PRIMARY KEY,price TEXT,lot INTEGER,tick TEXT,exit_price TEXT);
 CREATE TABLE mark_log(instrument TEXT,start TEXT,PRIMARY KEY(instrument,start));
 """
 
@@ -44,12 +45,17 @@ class Veto(ValueError):
 
 
 class FundedReplay(Replay):
+    max_reductions = 0
+
+    def exit_fee_price(self, o, band):
+        return band.upper if self.max_reductions else o.child_limit
+
     def __init__(self, root, experiment, manifest, clock, start, market, policy, **opts):
         self.policy = Policy.model_validate(policy)
         self.fees = self.policy.select(market.session.trade_date, start)
         self.initializing = opts.get("create", False)
         super().__init__(
-            root, experiment, h("account-v2", manifest, self.policy), clock, start, market, **opts
+            root, experiment, h("account-v3", manifest, self.policy), clock, start, market, **opts
         )
         self.initializing = False
 
@@ -146,14 +152,22 @@ class FundedReplay(Replay):
             self.fees,
             self.policy,
             self.prior(order_id(o.intent_id)),
-            max_children=self.remaining_children(o),
+            max_orders=self.remaining_children(o) + self.max_reductions,
+            exit_price=self.exit_fee_price(o, band),
         )
 
     @exact
-    def entry_funding(self, o, n, price, lot):
+    def entry_funding(self, o, n, price, lot, exit_price):
         value = price * n
         entry = self.fees.cost(o.side, value, self.prior(order_id(o.intent_id)))
-        exits = exit_fees(o, n, lot, self.fees, self.remaining_children(o))
+        exits = exit_fees(
+            "SELL" if o.side == "BUY" else "BUY",
+            n,
+            lot,
+            self.fees,
+            self.remaining_children(o) + self.max_reductions,
+            exit_price,
+        )
         return value + entry + exits
 
     @exact
@@ -161,10 +175,10 @@ class FundedReplay(Replay):
         if not n:
             return ZERO
         if o.purpose == "ENTRY":
-            price, lot = self.db.execute(
-                "SELECT price,lot FROM holds WHERE intent=?", (o.intent_id,)
+            price, lot, exit_price = self.db.execute(
+                "SELECT price,lot,exit_price FROM holds WHERE intent=?", (o.intent_id,)
             ).fetchone()
-            return self.entry_funding(o, n, D(price), lot)
+            return self.entry_funding(o, n, D(price), lot, D(exit_price))
         value = o.limit * n
         cost = self.fees.cost(o.side, value, self.prior(order_id(o.intent_id)))
         if o.side == "SELL":
@@ -206,22 +220,44 @@ class FundedReplay(Replay):
     def verified_limit(self, lot):
         return None
 
+    def open_exit_costs(self, quantity, children, band, pending_entry):
+        """Only add the portion not already reserved for an unfilled entry."""
+        side = "SELL" if quantity > 0 else "BUY"
+        orders = children + self.max_reductions
+        shares = abs(quantity)
+        reserved = ZERO
+        if pending_entry:
+            order, remaining = pending_entry
+            possible = self.remaining_children(order)
+            reserved = exit_fees(
+                side, remaining, band.lot, self.fees, possible + self.max_reductions, band.upper
+            )
+            shares += remaining
+            orders += possible
+        return exit_fees(side, shares, band.lot, self.fees, orders, band.upper) - reserved
+
     @exact
     def balance(self):
         r = self.state()
         cash, fees, realized, high = map(D, (r["cash"], r["fees"], r["realized"], r["high"]))
         pending = gross = stress = market_value = unrealized = ZERO
+        exit_reserves = {}
+        pending_entries = {}
         fresh = known = bounded = True
         shorts = pledged(self.lots())
         for row in self.db.execute("SELECT * FROM outbox WHERE reserved>0"):
             o, n = decode(row), row["reserved"]
-            pending += self.reserve_amount(o, n)
+            reserve = self.reserve_amount(o, n)
+            pending += reserve
+            if o.purpose != "ENTRY":
+                exit_reserves[o.instrument_id] = exit_reserves.get(o.instrument_id, ZERO) + reserve
             if o.purpose == "ENTRY":
                 gross += o.limit * n
                 b = self.band(o.instrument_id)
                 if b is None or n % b.lot:
                     bounded = False
                 else:
+                    pending_entries[o.instrument_id] = (o, n)
                     stress += self.projected_loss(o, n, b)
         for row in self.db.execute("SELECT * FROM positions WHERE quantity!=0"):
             symbol = row["instrument"]
@@ -231,12 +267,28 @@ class FundedReplay(Replay):
                 known = False
                 continue
             b = self.band(symbol)
-            for lot in self.lots(symbol):
+            lots = self.lots(symbol)
+            if self.max_reductions and b is not None:
+                # One shared replacement allowance per symbol, even during
+                # cancellation. Keep actual exit commitments if they are larger.
+                quantity = row["quantity"]
+                if quantity % b.lot:
+                    bounded = False
+                else:
+                    costs = self.open_exit_costs(
+                        quantity, len(lots), b, pending_entries.get(symbol)
+                    )
+                    stress += costs
+                    if not r["finalized"]:
+                        pending += max(ZERO, costs - exit_reserves.get(symbol, ZERO))
+            for lot in lots:
                 gross += abs(lot.quantity) * mark
                 market_value += lot.quantity * mark
                 unrealized += lot.quantity * (mark - lot.price)
                 if b is None:
                     bounded = False
+                elif self.max_reductions:
+                    stress += open_price_risk(lot, mark, b, self.policy, self.verified_limit(lot))
                 else:
                     # Never infer working protection from an ACK. Until the monitor
                     # supplies verification the adverse endpoint remains in force.
@@ -322,7 +374,8 @@ class FundedReplay(Replay):
             raise Veto("Unknown upper bound")
         price = o.limit if o.side == "BUY" else b.upper
         self.db.execute(
-            "INSERT INTO holds VALUES(?,?,?,?)", (o.intent_id, text(price), b.lot, text(b.tick))
+            "INSERT INTO holds VALUES(?,?,?,?,?)",
+            (o.intent_id, text(price), b.lot, text(b.tick), text(self.exit_fee_price(o, b))),
         )
         a = self.balance()
         if self.reserve_amount(o, o.quantity) > a.free:

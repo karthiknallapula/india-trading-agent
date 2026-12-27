@@ -174,3 +174,16 @@ Run `uv run --locked pytest -q tests/test_acceptance.py tests/test_identity.py`
 for the mutation and identity checks. The references detect changes to these
 fixtures. They cannot establish that the original simulator was economically
 correct or authenticate who ran it. Independent reproduction is still pending.
+
+### RC-3.18 replacement fee projections
+
+Use fresh exports for the account-v3 binding. The eight synthetic scripts
+retain the same trades, realized P&L, charged fees, equity and recovery
+streams. Entry reserves, episode budgets, fee-inclusive overruns and report
+digests can change. The interrupted fixture also retains an allowance for
+unfilled exits. The venue row digests and session parameters remain unchanged.
+
+Run `uv run --locked pytest -q tests/test_protection.py tests/test_accounting.py`
+for the thin-liquidity exits on both sides, partial entry and sizing checks.
+The price-only gap overrun must remain visible when a conservative allowance
+covers the total loss. Independent reproduction remains outstanding.

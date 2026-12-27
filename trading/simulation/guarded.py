@@ -7,7 +7,7 @@ from trading.execution.contracts import AuthorizedOrder, CancelRequest, RiskVerd
 from trading.research.identity import decimal_text as text
 from trading.research.strategy import NoSignal
 
-from .accounting import exact
+from .accounting import exact, exit_fees
 from .batch import monitors
 from .clock import MIN, first_bar
 from .events import Commitment, Decision, Verdict
@@ -38,6 +38,9 @@ CREATE TABLE control_log(id INTEGER PRIMARY KEY,at TEXT,symbol TEXT,reason TEXT)
 
 
 class GuardedReplay(FundedReplay):
+    attempts_per_group = 3
+    max_reductions = 2 * attempts_per_group  # normal and deadline
+
     def __init__(self, root, experiment, manifest, clock, start, market, policy, limits, **opts):
         self.limits = Limits.model_validate(limits)
         self.clock = clock
@@ -158,7 +161,7 @@ class GuardedReplay(FundedReplay):
             if not s or s["active"] != o.intent_id:
                 raise Veto("UNOWNED_REDUCTION")
             group = "deadline" if s["reason"] == "DEADLINE" else "normal"
-            if s[group] >= 3:
+            if s[group] >= self.attempts_per_group:
                 raise Veto("EXIT_BUDGET_EXHAUSTED")
             self.db.execute(
                 f"UPDATE safety SET {group}={group}+1,prior=? WHERE symbol=?",
@@ -430,9 +433,26 @@ class GuardedReplay(FundedReplay):
                 price_risk = abs(signed) * (abs(o.limit - o.child_limit) + gap)
                 price_budget += price_risk
                 budget += price_risk
-                budget += sum(v for _, v in p.costs) + self.fees.cost(
-                    "SELL" if signed > 0 else "BUY", abs(signed) * o.child_limit
-                )
+                # The receipt is durable in this transaction. Count only this
+                # episode's entry fills and share the two REDUCE pools across them.
+                quantity, fills = self.db.execute(
+                    """SELECT sum(qty), count(*) FROM receipts WHERE intent=?
+                    AND rowid >= (SELECT rowid FROM receipts WHERE trade=?)""",
+                    (o.intent_id, state["episode"]),
+                ).fetchone()
+
+                def allowance(n, children):
+                    return exit_fees(
+                        "SELL" if signed > 0 else "BUY",
+                        n,
+                        hold["lot"],
+                        self.fees,
+                        children + self.max_reductions,
+                        D(hold["exit_price"]),
+                    )
+
+                budget += sum(v for _, v in p.costs)
+                budget += allowance(quantity, fills) - allowance(quantity - abs(signed), fills - 1)
         net = D(r["net"]) + p.realized - sum(v for _, v in p.costs)
         self.db.execute(
             """UPDATE episodes SET budget=?,net=?,overrun=?,closed=?,
@@ -789,7 +809,7 @@ class GuardedReplay(FundedReplay):
         if limits:
             prior = min(limits) if pos > 0 else max(limits)
         try:
-            if s[group] >= 3:
+            if s[group] >= self.attempts_per_group:
                 raise Veto("EXIT_BUDGET_EXHAUSTED")
             if not self.capacity(len(live) + 1):
                 raise Veto("RATE_LIMIT")

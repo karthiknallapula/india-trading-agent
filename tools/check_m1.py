@@ -39,7 +39,7 @@ def store_binding(raw):
     start = dict(session[1])["open_at"]
     binding = sha256(raw.encode("ascii")).hexdigest()
     binding = evidence_digest("guard-v2", binding, limits)
-    binding = evidence_digest("account-v2", binding, policy)
+    binding = evidence_digest("account-v3", binding, policy)
     binding = evidence_digest("matched-v1", binding, market)
     return evidence_digest("binding", binding, clock, start)
 

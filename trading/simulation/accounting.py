@@ -139,19 +139,20 @@ def allocate(lots, trade, signed, price, costs):
 
 
 @exact
-def exit_fees(order, n, lot, fees, max_children):
-    """Bound the cost of any permitted partition of n shares at the stop limit."""
-    side = "SELL" if order.side == "BUY" else "BUY"
+def exit_fees(side, n, lot, fees, orders, price):
+    """Bound distinct fee-bearing exits by both orders and tradable lots."""
+    if not n:
+        return ZERO
     lots = n // lot
-    if lots < 1 or n % lot or max_children < 1:
+    if lots < 1 or n % lot or orders < 1:
         raise ValueError("Invalid exit projection")
-    if max_children >= lots:
-        return lots * fees.cost(side, lot * order.child_limit)
-    return sum(fees.charges(side, n * order.child_limit, orders=max_children).values(), ZERO)
+    if orders >= lots:
+        return lots * fees.cost(side, lot * price)
+    return sum(fees.charges(side, n * price, orders=orders).values(), ZERO)
 
 
 @exact
-def entry_budget(order, n, band, fees, policy, prior=ZERO, *, max_children=None):
+def entry_budget(order, n, band, fees, policy, prior=ZERO, *, max_orders=None, exit_price=None):
     if not n:
         return ZERO
     if order.purpose != "ENTRY" or n % band.lot:
@@ -161,30 +162,39 @@ def entry_budget(order, n, band, fees, policy, prior=ZERO, *, max_children=None)
     if distance <= 0:
         raise ValueError("Invalid protective distance")
     gap = band.tick * policy.gap_ticks * policy.horizon
-    if max_children is None:
-        max_children = n // band.lot
+    if max_orders is None:
+        max_orders = n // band.lot
     fee_base = order.limit if buy else band.upper
     return (
         n * (distance + gap)
         + fees.cost(order.side, n * fee_base, prior)
-        + exit_fees(order, n, band.lot, fees, max_children)
+        + exit_fees(
+            "SELL" if buy else "BUY", n, band.lot, fees, max_orders, exit_price or order.child_limit
+        )
     )
 
 
 @exact
-def open_risk(lot, mark, band, fees, policy, verified_limit=None, prior=ZERO):
+def open_price_risk(lot, mark, band, policy, verified_limit):
     long = lot.quantity > 0
     endpoint = band.lower if long else band.upper
     price = endpoint
     if verified_limit is not None:
         gap = band.tick * policy.gap_ticks * policy.horizon
         price = max(endpoint, verified_limit - gap) if long else min(endpoint, verified_limit + gap)
+    return max(ZERO, lot.quantity * (mark - price))
+
+
+@exact
+def open_risk(lot, mark, band, fees, policy, verified_limit=None, prior=ZERO):
+    long = lot.quantity > 0
+    endpoint = band.lower if long else band.upper
     cost = fees.cost(
         "SELL" if long else "BUY",
         abs(lot.quantity) * (verified_limit if verified_limit is not None else endpoint),
         prior,
     )
-    return max(ZERO, lot.quantity * (mark - price)) + cost
+    return open_price_risk(lot, mark, band, policy, verified_limit) + cost
 
 
 @dataclass(frozen=True)

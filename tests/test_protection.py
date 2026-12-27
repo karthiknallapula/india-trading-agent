@@ -667,13 +667,13 @@ def test_immediate_stop_report_observed_in_dispatch_pass(tmp_path):
 
 def test_price_overrun_separate_from_fee_budget(tmp_path):
     # Two fills, one liquidation. The extra projected fee must not hide the price gap.
-    spec = dict(m=market(entry_ttl_us=180_000_000), p=policy("A", gap_ticks=1), per_trade=D(38))
+    spec = dict(m=market(entry_ttl_us=180_000_000), p=policy("A", gap_ticks=1), per_trade=D(73))
     with replay(tmp_path, **spec) as j:
         send(j)
-        assert j.balance().stress == D("36.953853261")
-        assert j.balance().pending == D("1023.953853261")
+        assert j.balance().stress == D("72.3860306")
+        assert j.balance().pending == D("1059.3860306")
         step(j, bar(60, vol=8))
-        assert j.balance().free == D("98976.046146739")
+        assert j.balance().free == D("98940.6139694")
         step(j, bar(120, ("99.95", "101", "99", "100"), vol=12))
         assert len(children(j)) == 2
         step(j, bar(180))
@@ -688,7 +688,9 @@ def test_price_overrun_separate_from_fee_budget(tmp_path):
         assert D(r["price_budget"]) == 13
         assert D(r["price_overrun"]) == D("11.70")
         assert D(r["net"]) == D("-36.8499367742")
-        assert D(r["overrun"]) == D("5.796104089")
+        # Two actual children and six reductions share a single episode budget.
+        assert D(r["budget"]) == D("66.4860100242")
+        assert D(r["overrun"]) == 0
 
 
 @pytest.mark.parametrize("short", [False, True])
@@ -717,4 +719,60 @@ def test_one_child_limit_does_not_bound_partial_fills(tmp_path):
     with replay(tmp_path, children=1, m=market(entry_ttl_us=119_000_000), p=policy("A")) as j:
         # The one-second cancellation delay permits a second full minute.
         assert j.remaining_children(entry(j)) == 2
-        assert j.projected_loss(entry(j), 10, B) == D("29.553853261")
+        assert j.projected_loss(entry(j), 10, B) == D("64.9860306")
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_thin_exit_replacements_share_one_fee_budget(tmp_path, short):
+    # Ten shares, one entry fill, three normal REDUCE orders. The third order
+    # remains live after the attempt cap and fills over three separate bars.
+    spec = dict(m=market(entry_ttl_us=180_000_000), p=policy("A", gap_ticks=1))
+    with replay(tmp_path, **spec) as j:
+        send(j, short=short)
+        before = j.balance()
+        funding = before.pending - (1100 if short else 1000)
+        step(j, bar(60))
+        assert len(children(j)) == 1
+        opened = j.balance()
+        # One protective order, three normal and three deadline attempts.
+        rate = D("0.000068586" if short else "0.000288586")
+        allowance = 7 * D("5.90") + 1100 * rate
+        assert opened.pending == allowance
+        assert opened.stress == 100 + allowance
+        j.request_exit(A, "STRATEGY")
+        tick(j, 123)
+        tick(j, 124)
+        price = "101.15" if short else "98.85"
+        for start in (180, 300, 420, 480, 540):
+            assert step(j, bar(start, (price,) * 4, vol=4)) == ("VALID", 2)
+            tick(j, start + 63)
+        assert len(prices(j)) == 3 and j.position(A) == 0
+        assert j.state_for(A)["normal"] == 3
+        assert j.state_for(A)["deadline"] == 0
+        result = j.balance()
+        assert result.pending == 0
+        actual = 3 * D("5.90") + 10 * D(price) * rate
+        assert result.fees == opened.fees + actual <= funding
+        assert result.realized == D("-11.50")
+        episode = j.db.execute("SELECT * FROM episodes").fetchone()
+        assert D(episode["budget"]) == 13 + opened.fees + allowance <= before.stress
+        assert D(episode["net"]) == result.realized - result.fees
+        assert D(episode["overrun"]) == 0 and episode["closed"]
+
+
+def test_replacement_fee_reserve_can_veto_entry(tmp_path):
+    from types import SimpleNamespace
+
+    from trading.simulation.risk import size
+
+    proposal = SimpleNamespace(instrument_id=A, action="OPEN_LONG", valid_until=at(3600))
+    m = market(entry_ttl_us=180_000_000)
+    with replay(tmp_path / "risk", m=m, p=policy("A", gap_ticks=1), per_trade=D(38)) as j:
+        assert size(j, proposal, SIGNAL, D(100), D("1.05")).quantity == 4
+        with pytest.raises(Veto, match="TRADE_CAP"):
+            send(j)
+    with replay(tmp_path / "cash", m=m, p=policy("A", opening=D(1030))) as j:
+        assert size(j, proposal, SIGNAL, D(100), D("1.05")).quantity == 9
+        with pytest.raises(Veto, match="Insufficient buying power"):
+            send(j)
+        assert j.balance().pending == 0

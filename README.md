@@ -1185,13 +1185,13 @@ those already due. For each discarded candidate the journal records the
 projected decision key and a blocked verdict with reason `SCANNER_FAILURE`
 or `SCAN_SKIPPED_CAPACITY` in the same transaction as queue removal.
 
-### RC-3.13 entry funding and fee projections (AUD-15 and AUD-16)
+### Entry funding and fee projections (AUD-15, AUD-16 and AUD-25)
 
 The synthetic gate reserves the entry commitment, its unbooked fees and
 projected protective exit fees before sizing or admitting a trade. It uses
 the buy limit for a long and the upper band for short collateral. As fills
-arrive, the unfilled quantity keeps its own reserve. Actual children replace
-the estimate for filled shares. A short cover can use only the corresponding
+arrive, the unfilled quantity keeps its own reserve. Filled shares retain an allowance for
+protective orders and subsequent reductions. A short cover can use only the corresponding
 FIFO proceeds and collateral. Reservations do not change P&L.
 
 The matcher allows at most one fill per order per complete minute inside
@@ -1210,9 +1210,34 @@ price overrun even if fewer exit orders execute than projected.
 These figures measure realized outcomes against the filled entry quantity.
 Final session rounding remains separate.
 
-Start a new funded replay directory for RC-3.13. The account-v2 manifest
-rejects prior funded journals. Reopen earlier runs with their original
-release. The fee schedules and matching rules are unchanged.
+#### RC-3.18 replacement exit fees
+
+Guarded replay allows three normal REDUCE attempts and three deadline
+attempts. For entry sizing, cash and stress, add these six possible orders
+to the protective child count, then cap the total at the number of lots.
+A new order may incur another brokerage minimum. Multiple fills on one
+order still share its minimum. The upper band bounds fee turnover for both
+sides because a replacement can execute away from the protective limit.
+The price loss component continues to use the stop distance and gap.
+
+An episode uses its actual entry fills and shares one replacement allowance
+across them. Open stress uses the current band. The entry hold and episode
+retain the admission band. These projections assume the same lot size and
+price bounds. A later band expansion can exceed the admission estimate.
+For a partially filled entry, reserve only the incremental open allowance
+above the pending projection. Keep larger working commitments. The estimate
+can exceed actual costs because it includes both attempt groups even if
+some attempts go unused. It neither charges fees nor limits exit dispatch.
+
+In the ten-share schedule A regression, one protective child and six possible
+reductions give seven exit fee allowances after entry. Three sell orders at
+₹98.85, filled two shares per minute, cost ₹17.985267261 in total exit fees.
+The episode closes without a fee overrun. The price-only overrun remains
+independently observable in the separate gap regression.
+
+Start a fresh funded replay directory for RC-3.18. The account-v3 binding
+protects the added exit price in the entry hold. Reopen older journals with
+their original release. The fee schedules and matching rules are unchanged.
 
 ## Sprint 3.5 — Risk sizing and independent protection
 

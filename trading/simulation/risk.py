@@ -162,7 +162,8 @@ def size(engine, p, signal, close, atr):
             budget <= limits.per_trade
             and a.permits(engine.policy, budget)
             and a.gross + n * price <= limits.gross
-            and engine.entry_funding(unit, n, hold, band.lot) <= a.free
+            and engine.entry_funding(unit, n, hold, band.lot, engine.exit_fee_price(unit, band))
+            <= a.free
         ):
             lo = mid
         else:
