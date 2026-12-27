@@ -12,11 +12,12 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from trading.data.storage import FrozenFeed, publish_dataset
 from trading.data.synthetic import generate_session
-from trading.simulation.acceptance import _export_case, movement_dataset
-from trading.simulation.events import canonical, parse_line
+from trading.simulation.acceptance import _export_case, exit_dataset, movement_dataset
+from trading.simulation.events import Final, canonical, parse_line
 from trading.simulation.provenance import Source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -201,8 +202,8 @@ def test_checker_fee_schedule():
         for order, value in enumerate((400, 600))
         for buy in (False, True)
     }
-    assert CHECKER["order_fees"](turnovers, False) == Fraction("23.96")
-    assert CHECKER["order_fees"](turnovers, True) == Fraction("23.95")
+    assert CHECKER["order_fees"](turnovers, "A") == Fraction("23.96")
+    assert CHECKER["order_fees"](turnovers, "B") == Fraction("23.95")
 
 
 @pytest.mark.parametrize("field", ["manifest", "market_digest", "actions_digest", "run_id"])
@@ -329,12 +330,12 @@ def test_checker_rejects_lifo_and_underbudget(base_export):
     with closing(sqlite3.connect(folder / "engine.sqlite")) as db:
         report["episodes"][0]["budget"] = "0"
         with pytest.raises(ValueError, match="episode budget"):
-            CHECKER["check_book"](events, report, db, audit, False, bars)
+            CHECKER["check_book"](events, report, db, audit, bars)
 
         # Split the entry into two orders at different prices, close only the first lot.
         def pair(trade, q, price, lots, gain):
-            fee = CHECKER["charge"](Fraction(abs(q) * price), q > 0, False)
-            ids = dict(trade=trade, order=trade, instrument="syn:ALPHA")
+            fee = CHECKER["charge"](Fraction(abs(q) * price), q > 0, "A")
+            ids = dict(trade=trade, order=trade, instrument="syn:ALPHA", intent=trade)
             return [
                 dict(**ids, kind="FILL", payload=dict(quantity=q, price=price)),
                 dict(
@@ -347,4 +348,70 @@ def test_checker_rejects_lifo_and_underbudget(base_export):
         history = pair("a", 1, 100, [["a", 1]], 0) + pair("b", 1, 102, [["b", 1]], 0)
         lifo = pair("c", -1, 105, [["b", -1]], 3)
         with pytest.raises(ValueError, match="FIFO posting"):
-            CHECKER["check_book"](history + lifo, report, db, audit, False, bars)
+            CHECKER["check_book"](history + lifo, report, db, audit, bars)
+
+
+@pytest.mark.parametrize("case", ["exit-data", "missing-band", "rms-charge"])
+def test_qualified_exports(tmp_path, feed, case):
+    if case == "exit-data":
+        feed = FrozenFeed(publish_dataset(tmp_path / "exit-input", exit_dataset()))
+    folder = tmp_path / case
+    _export_case(folder, feed, SOURCE, SOURCE.head)
+    audit, report, _ = CHECK(folder, GOLD[case], feed.digest, SOURCE.head)
+    final = parse_line((folder / "economic.jsonl").read_bytes().splitlines(True)[-1]).payload
+    assert final.result == report["result"]
+    if case == "rms-charge":
+        assert report["result"] == "QUALIFIED_RMS"
+        assert final.external_actions[0].charge == Decimal("7.25")
+        assert report["balance"]["equity"] == "9964.79"
+        return
+    assert len(final.unresolved_bands) == 1
+    slot = final.unresolved_bands[0]
+    assert slot.instrument == "syn:ALPHA"
+    assert slot.start == feed.dataset.sessions[-1].open_at + timedelta(
+        minutes=10 if case == "exit-data" else 23
+    )
+    raw = final.model_dump()
+    for rows in [(), (slot, slot)]:
+        with pytest.raises(ValidationError, match="band"):
+            Final.model_validate(dict(raw, unresolved_bands=rows))
+    with pytest.raises(ValidationError, match="band"):
+        Final.model_validate(
+            dict(
+                raw,
+                qualifiers=tuple(q for q in final.qualifiers if q != "QUALIFIED_UNRESOLVED_BAND"),
+            )
+        )
+    if case == "exit-data":
+        assert final.result == "QUALIFIED_EXIT_DATA"
+        assert final.qualifiers == ("QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA")
+        assert final.missed_exits[0].instrument == "syn:BETA"
+        assert final.missed_exits[0].quality == "MISSING"
+        report["unresolved_bands"][0]["start"] = report["missed_exits"][0]["start"]
+        with closing(sqlite3.connect(folder / "venue.sqlite")) as db:
+            with pytest.raises(ValueError, match="sealed unresolved_bands"):
+                CHECKER["check_qualifiers"](db, report, report.copy(), {}, None)
+    else:
+        assert final.result == "INCOMPLETE_CRITICAL"
+        assert final.stress is None and final.stress_components[0].mark is None
+        assert report["balance"]["fresh"] is False and not report["balance"]["finalized"]
+        report["stress_components"][0]["from_mark"] = "0"
+        with pytest.raises(ValueError, match="unknown stress"):
+            CHECKER["check_stress"](audit, report, report.copy(), {}, {"syn:ALPHA": -400})
+
+
+def test_unknown_case_and_unbound_shock(tmp_path, base_export):
+    folder, check = base_export
+    with pytest.raises(ValueError, match="unpinned case"):
+        check(tmp_path / "unknown")
+    altered = shutil.copytree(folder, tmp_path / "base")
+    path = altered / "audit.json"
+    audit = json.loads(path.read_bytes())
+    audit["stress_fraction"] = "0.20"
+    path.write_text(json.dumps(audit))
+    with pytest.raises(ValueError, match="stress profile"):
+        check(altered)
+    del audit["stress_fraction"]
+    path.write_text(json.dumps(audit))
+    with pytest.raises(ValueError, match="invalid case base"):
+        check(altered)

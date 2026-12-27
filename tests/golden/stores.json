@@ -9,6 +9,18 @@
     "session": "43cfb6c47f6fc88c8c48d12df964a8f43c62245655e545db63ad49713b139a7e",
     "venue": "e01e9e33c7d2f5fa8250fcc979b46d67f3da5f0b2fca08d5d78a2aebad6d10bf"
   },
+  "exit-data": {
+    "engine": "f83887c6436f073b4640f05343744694886a4730ccce21c110976cc477d586c3",
+    "market": "outage",
+    "missing": [
+      [
+        "syn:BETA",
+        15
+      ]
+    ],
+    "session": "75e29c73e294c39fa22d85ba749c43dd3f4c0fb31e54619b9ba0586b2509fa61",
+    "venue": "4643181b749ba2367598efcbc23c19e110ef56e2a2228850aefdf8fa41521a2a"
+  },
   "fee-b": {
     "engine": "b5301bbc63b24b961dfb3b0bcc7a49bde9f7f5e7cbc111ca20d84cda9129d42e",
     "session": "11235093e0be59cf331a407ee29024a70d2b972a00e48045fe4a8397d3205c09",
@@ -16,8 +28,15 @@
   },
   "lock": {
     "engine": "45d1bdea7713900aca33310087aed078a154586611c045d3059408cc1a95cc67",
+    "market": "lock",
     "session": "e11aac9fddce9e83cfa06ac7f2519ed9315cc480bddb2df5d4752c6016c4481c",
     "venue": "76e20053bb881278128289d02ee9fd80f8413a6675b1d387137e4525acf7d941"
+  },
+  "missing-band": {
+    "engine": "73c2bc70652a314077127b1a340e9f24af6b92a5b7c6d44d44ed537746f387df",
+    "market": "lock",
+    "session": "d2e32974bb0e88962c1ea59e9d929a684fd3d8ccca38437c5b65a2d6bc0eda77",
+    "venue": "f39262db4436a48779373d7fbe279517d8af4d3cb9d2b9efec63d6ad5cda6c6c"
   },
   "movement": {
     "engine": "de0fe9be0f27613852d2f7ef6e8a38d5c63c3f5d6e474f56cbe76a134ae1d785",
@@ -25,7 +44,8 @@
     "venue": "63ac8240ee68aa8c00a54607847949410be616618d6f25e589c401c03f971a2c"
   },
   "outage": {
-    "engine": "41713e9b8367e9b747c6d71009401e34b2c11bd2ed1f5d2f8c91f76fc12dcfd4",
+    "engine": "db7e6847ede33267861565151420af705a92e555c99b4f68df26e9b771413c61",
+    "market": "outage",
     "session": "75e29c73e294c39fa22d85ba749c43dd3f4c0fb31e54619b9ba0586b2509fa61",
     "venue": "caba96af56b7653ccce71e6a554737501ba25018046e0a1e9adaad775d24d142"
   },
@@ -36,7 +56,22 @@
   },
   "rms": {
     "engine": "92111b789743ec54aaf9b933debc0310a56650b688d3e214d0483e9bde146230",
+    "intervention": {
+      "instrument": "syn:ALPHA",
+      "price": "101",
+      "seconds": 362
+    },
     "session": "84607d36c37987adba594adef55971e3000f934a9bfb72b37df7de6c7d4e4f57",
     "venue": "16686d4c786fd4c936871a00d12f86048f09794b173a1260aaf2e604c198c223"
+  },
+  "rms-charge": {
+    "engine": "a632be4a86e8e4c0fdc7cc0397d7ddf8f730a3327acbcf36f40d78d6ed8052a2",
+    "intervention": {
+      "instrument": "syn:ALPHA",
+      "price": "101",
+      "seconds": 362
+    },
+    "session": "c74e39ccd61669d80d51c0f3ed604e1687a386f91b74096ef80c0a2cb49219ca",
+    "venue": "6157a719adc879801f2a9fd4649fc92f64447f8327e053550ef6a7b9f0ff1522"
   }
 }

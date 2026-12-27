@@ -118,9 +118,9 @@ remain outside this review. External independent review is still outstanding.
 
 ## RC-3.16 acceptance addendum
 
-The commands above now cover eight scripts. See the [additional outcomes](../README.md#rc-316-acceptance-evidence-aud-23).
-Keep old three-script exports with their original checker. Both new exports
-must include the separate movement manifest and all five additional scripts.
+The original RC-3.16 run covered eight scripts. See the RC-3.23 section below for the current eleven. See the [additional outcomes](../README.md#rc-316-acceptance-evidence-aud-23).
+Keep old three-script exports with their original checker. Both RC-3.16 exports
+include the separate movement manifest and all five additional scripts.
 
 The standard-library checker reconstructs ordinary execution evidence from
 venue fields and compares it with the economic fill and engine receipt.
@@ -233,3 +233,27 @@ injects a covering buy one tick above the high while still inside its limit.
 Even after recalculating the output hashes and execution references, the
 checker must reject it with `fill outside bar`. Keep this separate from
 producer authentication and independent execution.
+
+### RC-3.23 acceptance evidence
+
+The two-root command above now runs eleven scripts with ten distinct run
+IDs. Only base and restart share an economic identity. Supply the updated
+three reference files together. The exports contain input, movement-input
+and exit-input datasets. The three new scripts have the following outcomes.
+
+| Script | Expected result | Evidence to inspect |
+|---|---|---|
+| exit-data | QUALIFIED_EXIT_DATA | ALPHA unresolved at 03:55 UTC, BETA missing at 04:00 UTC. Both qualifiers remain visible. |
+| rms-charge | QUALIFIED_RMS | One synthetic 7.25 charge. Total fees 31.21 and closing equity 9964.79. |
+| missing-band | INCOMPLETE_CRITICAL | ALPHA short four shares, stale valuation and absent closing band. Stress is null. Fees remain unrounded. |
+
+A known but stale valuation can contribute to reported equity. It cannot
+support a fresh mark for residual stress. Missing evidence must never become
+zero loss. The checker validates inventory, fee finalization and freshness
+against the event stream and stored blocks. It rejects an unpinned case
+before opening its export files. An unknown RMS charge stays null and is
+excluded from calculated fees.
+
+Compare the eight earlier scripts with RC-3.22. Only the outage report,
+its FINAL and the corresponding engine reference should have different
+sealed bytes. Its underlying fills, balances and recovery must match.

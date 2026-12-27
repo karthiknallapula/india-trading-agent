@@ -15,6 +15,7 @@ from .events import (
     MissedExit,
     Posting,
     ResidualStress,
+    UnresolvedBand,
     canonical,
     parse_line,
 )
@@ -297,18 +298,24 @@ def finalize(session, *, interrupted=False):
         for r in j.db.execute("SELECT DISTINCT kind FROM observed WHERE kind!='SLOT' ORDER BY kind")
     ]
     actions = external_actions(j)
-    missed = tuple(
-        MissedExit(
-            instrument=r["instrument"],
-            start=datetime.fromisoformat(r["start"]),
-            quality=r["quality"],
+    unresolved_bands = []
+    missed = []
+    for row in j.venue.db.execute(
+        "SELECT instrument,start,quality FROM evaluations "
+        "WHERE qualified=1 ORDER BY start,instrument"
+    ):
+        fields = dict(
+            instrument=row["instrument"],
+            start=datetime.fromisoformat(row["start"]),
+            quality=row["quality"],
         )
-        for r in j.venue.db.execute(
-            """SELECT instrument,start,quality FROM evaluations
-            WHERE qualified=1 AND quality!='UNRESOLVED_BAND' ORDER BY start,instrument"""
-        )
-    )
-    flags = set(incidents)
+        if row["quality"] == "UNRESOLVED_BAND":
+            unresolved_bands.append(UnresolvedBand(**fields))
+        else:
+            missed.append(MissedExit(**fields))
+    flags = set()
+    if unresolved_bands:
+        flags.add("QUALIFIED_UNRESOLVED_BAND")
     if actions:
         flags.add("QUALIFIED_RMS")
     if missed:
@@ -344,6 +351,8 @@ def finalize(session, *, interrupted=False):
         )
     if controls:
         report["controls"] = list(controls)
+    if unresolved_bands:
+        report["unresolved_bands"] = [slot.model_dump() for slot in unresolved_bands]
     if missed:
         report["missed_exits"] = [slot.model_dump() for slot in missed]
     encoded = canonical(report)
@@ -360,7 +369,8 @@ def finalize(session, *, interrupted=False):
                 stress_basis=report["stress_basis"],
                 stress_components=tuple(components),
                 controls=controls,
-                missed_exits=missed,
+                unresolved_bands=tuple(unresolved_bands),
+                missed_exits=tuple(missed),
                 unresolved=sum(map(abs, exposure.values())),
                 evidence=evidence,
                 stress=stress,

@@ -1402,9 +1402,9 @@ to book ₹7.25 once per nonzero RMS fill. This all-inclusive assumption changes
 the fee profile and run identity. Zero explicitly models a free intervention.
 No broker tariff is inferred. Use the original reader for earlier FINAL records.
 
-Each case exports report.json, economic.jsonl, recovery.jsonl and audit.json
+Each case exports bars.json, report.json, economic.jsonl, recovery.jsonl and audit.json
 alongside two local SQLite stores. The original three scripts use economic
-and report digests in `tests/golden/replay.sha256`. The five additional
+and report digests in `tests/golden/replay.sha256`. The eight additional
 scripts use economic, report and recovery digests in that order in
 `tests/golden/acceptance.sha256`. The same three digests for process death
 after a venue fill commit are in `tests/golden/interrupted.sha256`.
@@ -1636,7 +1636,7 @@ The standard-library checker reconstructs the paired session grid, compares
 fresh marks with closes, and checks each strategy fill against its minute,
 range, band and tick. RMS uses the scripted price. It rebuilds FIFO postings,
 open lots, realized P&L, episode price risk and fee allowances. These rules
-assume the eight synthetic scripts, including their opening ATR window,
+assume the paired synthetic scripts, including their opening ATR window,
 one-share lots and one episode per symbol. They do not validate arbitrary
 market feeds or establish whether a broker would have filled an order.
 
@@ -1648,3 +1648,22 @@ own copy. The default checkout references trigger a warning. Copying fresh
 producer references elsewhere does not establish independence. The checker
 trusts the candle projection against those references. A separate test reads
 the base Parquet rows directly and compares all exported candle fields.
+
+### RC-3.23 slot evidence and checker coverage (AUD-30 and AUD-31)
+
+The sealed report and FINAL include `unresolved_bands` whenever an active
+protective or reducing order encounters an unresolved band. Each row gives
+the instrument, UTC slot start and quality. The qualifier must agree with
+the evidence even when another condition determines the primary result.
+The checker reconciles both lists against the venue evaluations.
+
+Use fresh exports and the corresponding reference files. Older outage
+records need their original reader. The eleven pinned cases include a
+combined outage and missing exit minute, an explicit synthetic RMS charge
+and a locked short with no closing band. See [the expected results](docs/m1-exit.md#rc-323-acceptance-evidence).
+
+The checker selects the synthetic rate card from the session policy, checks
+the exported stress fraction against the venue profile and builds slot keys
+from the session segments. The reference set specifies planned interventions,
+market variants and deliberately missing bars. Only the paired acceptance
+model is covered. A new script needs reviewed inputs and references.

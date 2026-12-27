@@ -161,6 +161,12 @@ class MissedExit(Model):
     quality: Identifier
 
 
+class UnresolvedBand(Model):
+    instrument: Identifier
+    start: UtcTimestamp
+    quality: Literal["UNRESOLVED_BAND"]
+
+
 CAP_CONTROLS = ("LOSS_CAP", "DRAWDOWN_CAP")
 
 
@@ -209,6 +215,9 @@ class Final(Model):
     external_actions: tuple[ExternalAction, ...]
     stress_basis: Literal["MARK_TO_ADVERSE_PRICE"]
     stress_components: tuple[ResidualStress, ...]
+    unresolved_bands: tuple[UnresolvedBand, ...] = Field(
+        default=(), exclude_if=lambda rows: not rows
+    )
     missed_exits: tuple[MissedExit, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     evidence: tuple[Sha256, ...]
     unresolved: Count
@@ -232,6 +241,14 @@ class Final(Model):
         total = None if None in values else sum(map(Fraction, values))
         if self.stress != total:
             raise ValueError("Unreconciled stress total")
+        if bool(self.unresolved_bands) != ("QUALIFIED_UNRESOLVED_BAND" in self.qualifiers):
+            raise ValueError("Missing band evidence")
+        keys = [(r.start, r.instrument) for r in self.unresolved_bands]
+        if keys != sorted(set(keys)) or any(
+            r.quality == "UNRESOLVED_BAND" or (r.start, r.instrument) in keys
+            for r in self.missed_exits
+        ):
+            raise ValueError("Invalid band slots")
         if bool(self.missed_exits) != ("QUALIFIED_EXIT_DATA" in self.qualifiers):
             raise ValueError("Missing exit evidence")
         if self.missed_exits and self.result not in ("QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"):

@@ -82,29 +82,62 @@ def store_reference(db):
     return h.hexdigest()
 
 
-def charge(value, buy, schedule_b):
-    if not value:
+def parameters(audit):
+    """The paired schedule ID selects a versioned synthetic rate card."""
+    _, _, market, policy, _ = json.loads(audit["session_payload"])[2][1]
+    policy = dict(policy[1])
+    session = dict(dict(market[1])["session"][1])
+    day = session["trade_date"][1]
+    known = session["open_at"][1]
+    schedules = [dict(x[1]) for x in policy["schedules"][1]]
+    selected = [
+        r["scenario"]
+        for r in schedules
+        if r["start"][1] <= day < r["end"][1] and r["known"][1] <= known
+    ]
+    check(len(selected) == 1 and selected[0] in ("A", "B", "OFF"), "fee schedule")
+    rms = policy.get("rms_charge")
+    return selected[0], rms[1] if rms is not None else None, Fraction(policy["opening"][1])
+
+
+def verify_shock(audit, case):
+    _, spec, market, _, _ = json.loads(audit["session_payload"])[2][1]
+    profile = ["map", [row for row in market[1] if row[0] not in ("bands", "session")]]
+    shock = audit["stress_fraction"]
+    check(
+        Fraction(shock) >= 0
+        and evidence_digest("venue", "integration-v1", case, ["decimal", shock], profile)
+        == dict(spec[1])["venue_profile"],
+        "stress profile",
+    )
+
+
+def charge(value, buy, schedule):
+    if not value or schedule == "OFF":
         return Fraction(0)
     brokerage = min(20, max(5, value / 1000))
-    taxable = brokerage + value * Fraction(317 if schedule_b else 327, 10_000_000)
+    taxable = brokerage + value * Fraction(317 if schedule == "B" else 327, 10_000_000)
     return taxable * Fraction(118, 100) + value * Fraction(3 if buy else 25, 100000)
 
 
-def order_fees(turnovers, schedule_b):
+def order_fees(turnovers, schedule, extra=0, finalized=True):
     """Synthetic A/B schedules. Accumulate per order and round once at day end."""
-    total = sum(charge(value, buy, schedule_b) for (_, buy), value in turnovers.items())
+    total = sum(charge(value, buy, schedule) for (_, buy), value in turnovers.items())
+    total += extra
+    if not finalized:
+        return total
     return Fraction(int(total * 100 + Fraction(1, 2)), 100)
 
 
-def check_identity(case, audit, report, event):
+def check_identity(pinned, audit, report, event):
     """Derive the expected action plan independently of the supplied script label."""
     market = json.loads(audit["session_payload"])[2][1][2]
     actions = []
-    if case == "rms":
+    if plan := pinned.get("intervention"):
         session = dict(market[1])["session"]
         opened = datetime.fromisoformat(dict(session[1])["open_at"][1])
-        notice = (opened + timedelta(seconds=362)).isoformat(timespec="microseconds")
-        actions.append(("syn:ALPHA", notice, "101", None))
+        notice = (opened + timedelta(seconds=plan["seconds"])).isoformat(timespec="microseconds")
+        actions.append((plan["instrument"], notice, plan["price"], None))
 
     encoded = ["sequence", [["sequence", row] for row in actions]]
     actions_digest = evidence_digest("actions", encoded)
@@ -135,22 +168,29 @@ def check_identity(case, audit, report, event):
     return actions
 
 
-def check_stress(audit, report, final, marks, inventory):
+def check_stress(audit, report, final, marks, inventory, sealed=None):
     """Reprice the acceptance book with fractions and the last in-session band."""
     for key in ("stress", "stress_basis", "stress_components"):
         check(report[key] == final[key], "sealed stress")
     check(report["stress_basis"] == "MARK_TO_ADVERSE_PRICE", "stress basis")
     balance = report["balance"]
     check(balance["stress_basis"] == "LIVE_ORDER_RISK_WITH_FEES", "balance basis")
-    # All acceptance scripts drain after the live bands expire.
-    check(balance["stress"] == (None if report["open"] else "0"), "live stress")
+    # Paired fixtures drain with no pending orders. A stale or unbounded
+    # residual cannot contribute a numeric live-order estimate.
+    if not report["open"]:
+        check(balance["stress"] == "0", "flat live stress")
+    elif not balance.get("fresh", True):
+        check(balance["stress"] is None, "stale live stress")
     market = dict(json.loads(audit["session_payload"])[2][1][2][1])
     close = dict(market["session"][1])["close_at"][1]
     bands = [dict(b[1]) for b in market["bands"][1]]
+    if sealed and any(not active_band(bands, s, sealed) for s in report["open"]):
+        check(balance["stress"] is None, "unbounded live stress")
     components = report["stress_components"]
     check(len(components) == len(report["open"]), "stress count")
     check({c["instrument"]: c["quantity"] for c in components} == report["open"], "stress book")
     total = Fraction(0)
+    unknown = False
     for item in components:
         symbol, n = item["instrument"], item["quantity"]
         active = [
@@ -160,30 +200,62 @@ def check_stress(audit, report, final, marks, inventory):
             and b["effective"][1] < close <= b["until"][1]
             and b["published"][1] <= close
         ]
-        check(len(active) == 1, "expected a unique closing band")
+        check(len(active) <= 1, "ambiguous closing band")
+        mark = marks.get(symbol)
+        opening = abs(inventory[symbol])
+        check(Fraction(item["opening_notional"]) == opening, "stress opening")
+        check(
+            item["mark"] is None
+            if mark is None
+            else item["mark"] is not None and Fraction(item["mark"]) == mark,
+            "stress mark",
+        )
+        if not active or mark is None:
+            check(
+                all(item[k] is None for k in ("adverse_price", "from_mark", "from_opening")),
+                "unknown stress",
+            )
+            unknown = True
+            continue
         band = active[0]
-        mark = marks[symbol]
         low, high = Fraction(band["lower"][1]), Fraction(band["upper"][1])
         check(low <= mark <= high and mark % Fraction(band["tick"][1]) == 0, "invalid mark")
-        # The fixed acceptance venue profile uses a ten percent short shock.
-        adverse = low if n > 0 else max(high, mark * Fraction(11, 10))
-        opening = abs(inventory[symbol])
+        adverse = low if n > 0 else max(high, mark * (1 + Fraction(audit["stress_fraction"])))
         current = n * (mark - adverse)
         original = max(0, (opening if n > 0 else -opening) - n * adverse)
         check(
-            Fraction(item["mark"]) == mark
+            all(item[k] is not None for k in ("adverse_price", "from_opening", "from_mark"))
             and Fraction(item["adverse_price"]) == adverse
-            and Fraction(item["opening_notional"]) == opening
             and Fraction(item["from_opening"]) == original
             and Fraction(item["from_mark"]) == current,
             "residual stress",
         )
         total += current
-    check(Fraction(report["stress"]) == total, "stress total")
+    check(
+        report["stress"] is None
+        if unknown
+        else report["stress"] is not None and Fraction(report["stress"]) == total,
+        "stress total",
+    )
 
 
-def check_qualifiers(db, report, final, external):
-    """Acceptance fixtures use an unknown extra charge for RMS square-offs."""
+def check_qualifiers(db, report, final, external, rms):
+    slots = {"unresolved_bands": [], "missed_exits": []}
+    for symbol, start, quality in db.execute(
+        "SELECT instrument,start,quality FROM evaluations "
+        "WHERE qualified=1 ORDER BY start,instrument"
+    ):
+        name = "unresolved_bands" if quality == "UNRESOLVED_BAND" else "missed_exits"
+        slots[name].append(
+            dict(
+                schema_version=1,
+                instrument=symbol,
+                start=start.replace("+00:00", "Z"),
+                quality=quality,
+            )
+        )
+    for key, rows in slots.items():
+        check(report.get(key, []) == final.get(key, []) == rows, f"sealed {key}")
     actions = [
         dict(
             schema_version=1,
@@ -194,7 +266,7 @@ def check_qualifiers(db, report, final, external):
             price=str(price),
             notice=notice.isoformat(timespec="microseconds").replace("+00:00", "Z"),
             survivor=None,
-            charge=None,
+            charge=rms,
         )
         for trade, (symbol, q, price, notice, _) in external.items()
     ]
@@ -212,7 +284,7 @@ def check_qualifiers(db, report, final, external):
     check(report["result"] == result, "qualification result")
 
 
-def check_bars(folder, audit, report, events):
+def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     """Rebuild the paired one-minute grid from the pinned session, not venue slots."""
     path = folder / "bars.json"
     check(
@@ -223,11 +295,21 @@ def check_bars(folder, audit, report, events):
     market = dict(json.loads(audit["session_payload"])[2][1][2][1])
     session = dict(market["session"][1])
     start = datetime.fromisoformat(session["open_at"][1])
-    close = datetime.fromisoformat(session["close_at"][1])
     bands = [dict(b[1]) for b in market["bands"][1]]
     symbols = {b["instrument"] for b in bands}
     minute = timedelta(minutes=1)
-    expected = {(s, start + i * minute) for s in symbols for i in range((close - start) // minute)}
+    expected = set()
+    for segment in session["segments"][1]:
+        segment = dict(segment[1])
+        if segment["kind"] == "CONTINUOUS":
+            opened = datetime.fromisoformat(segment["open_at"][1])
+            closed = datetime.fromisoformat(segment["close_at"][1])
+            expected.update(
+                (s, opened + i * minute)
+                for s in symbols
+                for i in range((closed - opened) // minute)
+            )
+    check(expected, "empty session grid")
     bars = {}
     tick_sizes = {b["instrument"]: Fraction(b["tick"][1]) for b in bands}
     for row in json.loads(path.read_bytes()):
@@ -245,7 +327,13 @@ def check_bars(folder, audit, report, events):
         check(0 < lo <= min(op, cl) <= max(op, cl) <= hi, "bar range")
         check(all(v % tick_sizes[key[0]] == 0 for v in (lo, op, cl, hi)), "off-tick bar")
         bars[key] = row
-    check(bars.keys() == expected, "bar coverage")
+    missing = {(symbol, start + offset * minute) for symbol, offset in missing_slots}
+    check(missing <= expected, "missing slots outside schedule")
+    check(bars.keys() == expected - missing, "bar coverage")
+    spec = dict(json.loads(audit["session_payload"])[2][1][1][1])
+    lag = timedelta(microseconds=dict(spec["clock"][1])["lag_us"])
+    last = {}
+
     slots = set()
     marked = set()
     qualified = set()
@@ -255,29 +343,49 @@ def check_bars(folder, audit, report, events):
         if e["kind"] == "SLOT":
             t = datetime.fromisoformat(p["start"])
             key = s, t
-            check(key in bars and key not in slots, "slot key")
+            check(key in expected and key not in slots, "slot key")
             slots.add(key)
-            row = bars[key]
-            check(p["revision"] == row["revision"] and p["cutoff"] == row["available"], "slot bar")
+            row = bars.get(key)
+            cutoff = t + minute + lag
+            check(
+                datetime.fromisoformat(p["cutoff"]) == cutoff
+                and p["revision"] == (row["revision"] if row else None)
+                and (not row or row["available"] == p["cutoff"]),
+                "slot bar",
+            )
             band = active_band(bands, s, t)
-            if not band:
+            quality = "UNRESOLVED_BAND" if not band else "MISSING" if not row else "VALID"
+            check(p["quality"] == quality, "slot quality")
+            if quality != "VALID":
                 qualified.add((s, stamp(p["start"])))
-            check(p["quality"] == ("VALID" if band else "UNRESOLVED_BAND"), "slot quality")
+            else:
+                last[s] = (t + minute, Fraction(row["close"]))
         elif e["kind"] == "MARK":
-            t = datetime.fromisoformat(e["at"]) - minute - timedelta(seconds=2)
-            key = s, t
+            at = datetime.fromisoformat(e["at"])
+            key = s, at - minute - lag
+            end, price = last.get(s, (None, None))
+            fresh = end is not None and timedelta() <= at - end <= timedelta(seconds=120)
             check(
                 key in slots
                 and key not in marked
-                and p["fresh"]
-                and Fraction(p["price"]) == Fraction(bars[key]["close"]),
+                and p["fresh"] is fresh
+                and (
+                    p["price"] is None
+                    if price is None
+                    else p["price"] is not None and Fraction(p["price"]) == price
+                ),
                 "mark differs from close",
             )
             marked.add(key)
         elif e["kind"] == "FILL":
             price = Fraction(p["price"])
             if e["intent"] is None:
-                check(folder.name == "rms" and s == "syn:ALPHA" and price == 101, "RMS price")
+                check(
+                    any(
+                        s == symbol and price == Fraction(value) for symbol, _, value, _ in actions
+                    ),
+                    "RMS price",
+                )
                 continue
             t = datetime.fromisoformat(e["effective_at"]) - minute
             check((s, t) in bars, "fill slot")
@@ -327,8 +435,9 @@ def fifo_fill(lots, trade, q, price):
     return realized, changes
 
 
-def check_book(events, report, db, audit, schedule_b, bars):
+def check_book(events, report, db, audit, bars):
     """Paired scripts have one episode per symbol and at most four one-share lots."""
+    schedule, rms, _ = parameters(audit)
     books = defaultdict(deque)
     postings = {}
     gross = Counter()
@@ -353,7 +462,9 @@ def check_book(events, report, db, audit, schedule_b, bars):
         order = e["order"], q > 0
         before = turnover[order]
         turnover[order] += abs(q) * price
-        fee = charge(turnover[order], q > 0, schedule_b) - charge(before, q > 0, schedule_b)
+        fee = charge(turnover[order], q > 0, schedule) - charge(before, q > 0, schedule)
+        if e["intent"] is None and rms is not None:
+            fee += Fraction(rms)
         costs[s] += fee
         if not books[s] or books[s][0][1] * q > 0:
             check(books[s] or s not in first, "multiple paired episodes")
@@ -401,7 +512,7 @@ def check_book(events, report, db, audit, schedule_b, bars):
         stop_ticks = -(-distance // tick) + limits["cushion_ticks"]
         # Six REDUCE attempts alone exceed the lot count, so charge each lot separately.
         risk = n * tick * (stop_ticks + policy["gap_ticks"] * policy["horizon"])
-        allowance = n * charge(Fraction(band["upper"][1]), entries[s] < 0, schedule_b)
+        allowance = n * charge(Fraction(band["upper"][1]), entries[s] < 0, schedule)
         budget = risk + entry_costs[s] + allowance
         net = gross[s] - costs[s]
         check(r["id"] == first[s] and r["closed"] == int(not books[s]), "episode state")
@@ -423,11 +534,27 @@ GOLDEN = ROOT / "tests/golden"
 
 
 def audit_case(folder, expected, manifest, commit, references=GOLDEN):
+    try:
+        return _audit_case(folder, expected, manifest, commit, references)
+    except (
+        KeyError,
+        IndexError,
+        TypeError,
+        ArithmeticError,
+        AttributeError,
+        OSError,
+        sqlite3.Error,
+    ) as exc:
+        raise ValueError(f"invalid case {folder.name}: {exc}") from exc
+
+
+def _audit_case(folder, expected, manifest, commit, references):
+    pins = json.loads((references / "stores.json").read_bytes())
+    check(folder.name in pins, "unpinned case")
+    pinned = pins[folder.name]
     audit = json.loads((folder / "audit.json").read_bytes())
     check(audit["commit"] == commit and not audit["source"]["dirty"], "source")
     check(audit["manifest"] == manifest, "manifest")
-    reference = references / "stores.json"
-    pinned = json.loads(reference.read_bytes())[folder.name]
     check(session_reference(audit, manifest, commit) == pinned["session"], "session parameters")
     expected_binding = store_binding(audit["session_payload"])
     files = ("economic.jsonl", "report.json", "recovery.jsonl")
@@ -437,16 +564,17 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
     events = [json.loads(line) for line in log.splitlines()]
     report_bytes = (folder / "report.json").read_bytes()
     report = json.loads(report_bytes)
-    market = folder.name if folder.name in ("lock", "outage") else "base"
-    check(
-        audit["script"] == folder.name and report["case"] == market and not report["issues"],
-        "scenario",
-    )
-    actions = check_identity(folder.name, audit, report, events[-1])
+    market = pinned.get("market", "base")
+    check(audit["script"] == folder.name and report["case"] == market, "scenario")
+    verify_shock(audit, market)
+    schedule, rms, opening = parameters(audit)
+    actions = check_identity(pinned, audit, report, events[-1])
     check([audit["hashes"][k] for k in files[: len(expected)]] == expected, "goldens")
     check(len({e["id"] for e in events}) == len(events), "duplicate event")
     check(all(e["experiment"] == audit["experiment"] for e in events), "experiment")
-    qualified, bars = check_bars(folder, audit, report, events)
+    qualified, bars = check_bars(
+        folder, audit, report, events, missing_slots=pinned.get("missing", ()), actions=actions
+    )
     slots = {}
     evaluations = {}
     positions = Counter()
@@ -456,7 +584,7 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
     external = {}
     turnovers = Counter()
     flows = Counter()
-    cash = posted = Fraction(10000)
+    cash = posted = opening
     fees = Fraction(0)
     for e in events:
         p = e["payload"]
@@ -495,8 +623,7 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
         elif e["kind"] == "POSTING":
             posted += Fraction(p["cash"])
             fees += sum(Fraction(v) for _, v in p["costs"])
-        elif e["kind"] == "MARK" and p["fresh"]:
-            marks[symbol] = Fraction(p["price"])
+
     exposure = {s: q for s, q in positions.items() if q}
     balance = report["balance"]
     check(
@@ -509,12 +636,39 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
             check(dict(flows) == {"syn:ALPHA": -4, "syn:BETA": 8}, "signed P&L")
     check(cash - fees == posted == Fraction(balance["cash"]), "cash")
     check(fees == Fraction(balance["fees"]) + Fraction(balance["fixed"]), "costs")
-    check(fees == order_fees(turnovers, folder.name == "fee-b"), "scheduled fees")
-    equity = posted + sum(q * marks[s] for s, q in exposure.items())
-    check(equity == Fraction(balance["equity"]), "equity")
     final = events[-1]["payload"]
+    sealed = datetime.fromisoformat(events[-1]["at"])
+    valuations = {}
+    for (symbol, start), row in bars.items():
+        end = datetime.fromisoformat(row["end"])
+        if evaluations[symbol, start.isoformat(timespec="microseconds")][2] == "VALID" and (
+            symbol not in valuations or end > valuations[symbol][0]
+        ):
+            valuations[symbol] = end, Fraction(row["close"])
+    for symbol, (end, price) in valuations.items():
+        if timedelta() <= sealed - end <= timedelta(seconds=120):
+            marks[symbol] = price
+    fresh = all(s in marks for s in exposure)
+    check(
+        balance["fresh"] is fresh
+        and report["issues"] == ([] if fresh else ["blocked", "unpriced"]),
+        "valuation status",
+    )
+
+    check(
+        fees
+        == order_fees(
+            turnovers, schedule, len(external) * Fraction(rms or 0), balance["finalized"]
+        ),
+        "scheduled fees",
+    )
+    if all(s in valuations for s in exposure):
+        equity = posted + sum(q * valuations[s][1] for s, q in exposure.items())
+        check(balance["equity"] is not None and equity == Fraction(balance["equity"]), "equity")
+    else:
+        check(balance["equity"] is None, "unknown equity")
     check(final["result"] == report["result"], "final result")
-    check(len(slots) == report["slots"] == 48, "schedule")
+    check(len(slots) == report["slots"], "schedule")
     identities = set()
     for store in ("engine", "venue"):
         uri = (folder / (store + ".sqlite")).resolve().as_uri() + "?mode=ro"
@@ -531,6 +685,9 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
             check(binding == expected_binding, "session binding")
             identities.add((pair, binding))
             if store == "engine":
+                blocks = {row[0] for row in db.execute("SELECT code FROM blocks")}
+                check(blocks == (set() if fresh else {"STALE_MARK"}), "valuation blocks")
+                check(balance["finalized"] is (not blocks), "fee finalization")
                 receipts = {
                     t: (i, q, Fraction(v), evidence)
                     for t, i, q, v, evidence in db.execute(
@@ -554,7 +711,7 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
                     "SELECT instrument,quantity,price FROM fifo"
                 ):
                     inventory[symbol] += quantity * Fraction(price)
-                check_stress(audit, report, final, marks, inventory)
+                check_stress(audit, report, final, marks, inventory, sealed)
                 episodes = db.execute("SELECT * FROM episodes ORDER BY id")
                 columns = [field[0] for field in episodes.description]
                 check(
@@ -562,7 +719,7 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
                     == report["episodes"],
                     "episodes",
                 )
-                check_book(events, report, db, audit, folder.name == "fee-b", bars)
+                check_book(events, report, db, audit, bars)
                 for stream in ("economic", "recovery"):
                     lines = db.execute(
                         "SELECT line FROM streams WHERE stream=? ORDER BY seq", (stream,)
@@ -649,7 +806,7 @@ def audit_case(folder, expected, manifest, commit, references=GOLDEN):
                     == qualified,
                     "qualified slots",
                 )
-                check_qualifiers(db, report, final, external)
+                check_qualifiers(db, report, final, external, rms)
     check(len(identities) == 1, "store pair")
     return audit, report, pair
 
@@ -674,6 +831,21 @@ def main():
         help="Reviewer-controlled directory containing all three reference files",
     )
     args = parser.parse_args()
+    try:
+        verify_exports(args)
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        OSError,
+        AttributeError,
+        ArithmeticError,
+    ) as exc:
+        parser.error(f"invalid acceptance evidence: {exc}")
+
+
+def verify_exports(args):
     golden = args.references.resolve()
     files = ("replay.sha256", "acceptance.sha256", "stores.json")
     if any((golden / name).resolve().is_relative_to(ROOT) for name in files):
@@ -681,7 +853,7 @@ def main():
     hashes = {name: digest(golden / name) for name in files}
     print("References SHA256", sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest())
     manifests = {}
-    for name in ("input", "movement-input"):
+    for name in ("input", "movement-input", "exit-input"):
         first, second = [manifest_digest(root, name) for root in args.roots]
         check(first == second, "manifest reproducibility")
         manifests[name] = first
@@ -689,14 +861,26 @@ def main():
     check(sorted(row.split()[0] for row in rows) == ["base", "lock", "outage"], "case coverage")
     extra = (golden / "acceptance.sha256").read_text().splitlines()
     check(
-        sorted(row.split()[0] for row in extra) == ["delay", "fee-b", "movement", "restart", "rms"],
+        sorted(row.split()[0] for row in extra)
+        == [
+            "delay",
+            "exit-data",
+            "fee-b",
+            "missing-band",
+            "movement",
+            "restart",
+            "rms",
+            "rms-charge",
+        ],
         "supplemental coverage",
     )
     run_ids = {}
     for row in rows + extra:
         case, *expected = row.split()
         check(len(expected) == (3 if row in extra else 2), "golden fields")
-        manifest = manifests["movement-input" if case == "movement" else "input"]
+        manifest = manifests[
+            {"movement": "movement-input", "exit-data": "exit-input"}.get(case, "input")
+        ]
         (a, r, first_pair), (b, other, second_pair) = [
             audit_case(root / case, expected, manifest, args.commit, golden) for root in args.roots
         ]
