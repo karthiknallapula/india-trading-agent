@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from trading.data.storage import FrozenFeed, publish_dataset
 from trading.data.synthetic import generate_session
+from trading.research.identity import logical_payload
 
 from .events import canonical
 from .provenance import capture
@@ -77,6 +78,14 @@ def _export_case(folder, feed, source, commit):
             source=source.model_dump(),
             commit=commit,
             manifest=feed.digest,
+            session_payload=logical_payload(
+                "sim-v2.session",
+                feed.digest,
+                run.spec,
+                scenario.market,
+                scenario.policy,
+                scenario.limits,
+            ),
             system=platform.system(),
             python=platform.python_version(),
             spec=run.spec.model_dump(mode="json"),

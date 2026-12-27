@@ -25,17 +25,81 @@ def stamp(value):
     return datetime.fromisoformat(value).isoformat(timespec="microseconds")
 
 
-def execution_digest(trade, intent, qty, price, start, evaluated):
-    """Reconstruct the v2 execution evidence directly from venue fields."""
-    fields = [trade, intent, qty, price, start, evaluated]
-    raw = json.dumps(["replay-v1", "sim-v2.execution", ["sequence", fields]], separators=(",", ":"))
+def evidence_digest(tag, *fields):
+    """Hash fields already in the replay wire representation."""
+    raw = json.dumps(["replay-v1", "sim-v2." + tag, ["sequence", fields]], separators=(",", ":"))
     return sha256(raw.encode("ascii")).hexdigest()
+
+
+def store_binding(raw):
+    """Rebuild the session, guard, ledger, exchange and journal identity chain."""
+    _, spec, market, policy, limits = json.loads(raw)[2][1]
+    clock = dict(spec[1])["clock"]
+    session = dict(market[1])["session"]
+    start = dict(session[1])["open_at"]
+    binding = sha256(raw.encode("ascii")).hexdigest()
+    binding = evidence_digest("guard-v2", binding, limits)
+    binding = evidence_digest("account-v2", binding, policy)
+    binding = evidence_digest("matched-v1", binding, market)
+    return evidence_digest("binding", binding, clock, start)
+
+
+def session_reference(audit, manifest, commit):
+    """Pin every session parameter except the separately checked revision and input."""
+    raw = audit.get("session_payload")
+    check(isinstance(raw, str), "missing session payload")
+    check(audit["spec"]["strategy"]["source_commit"] == commit, "strategy source")
+    normalized = raw
+    for value, label in ((manifest, "manifest"), (commit, "commit")):
+        token = json.dumps(value)
+        check(normalized.count(token) == 1, label)
+        normalized = normalized.replace(token, json.dumps(label))
+    spec = audit["spec"]
+    projected = {**spec, "strategy": {**spec["strategy"], "source_commit": "commit"}}
+    data = json.dumps([normalized, projected], sort_keys=True, separators=(",", ":"))
+    return sha256(data.encode("ascii")).hexdigest()
+
+
+def store_reference(db):
+    """Hash deterministic logical rows, independent of SQLite page layout and row order."""
+    h = sha256()
+    # Pair and session metadata are checked separately. Raw research decisions
+    # carry revision-specific IDs and are outside the execution audit.
+    tables = db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('meta','research') "
+        "AND name NOT GLOB 'sqlite_*' ORDER BY name"
+    )
+    for (table,) in tables:
+        check(table.isidentifier(), "table name")
+        rows = db.execute(f'SELECT * FROM "{table}"')
+        columns = [field[0] for field in rows.description]
+        h.update(json.dumps([table, columns], separators=(",", ":")).encode() + b"\n")
+        for line in sorted(
+            json.dumps(row, default=lambda blob: {"blob": blob.hex()}, separators=(",", ":"))
+            for row in rows
+        ):
+            h.update(line.encode() + b"\n")
+    return h.hexdigest()
+
+
+def order_fees(turnovers, schedule_b):
+    """Synthetic A/B schedules. Accumulate per order and round once at day end."""
+    total = Fraction(0)
+    for (_, buy), value in turnovers.items():
+        brokerage = min(20, max(5, value / 1000))
+        taxable = brokerage + value * Fraction(317 if schedule_b else 327, 10_000_000)
+        total += taxable * Fraction(118, 100) + value * Fraction(3 if buy else 25, 100000)
+    return Fraction(int(total * 100 + Fraction(1, 2)), 100)
 
 
 def audit_case(folder, expected, manifest, commit):
     audit = json.loads((folder / "audit.json").read_bytes())
     check(audit["commit"] == commit and not audit["source"]["dirty"], "source")
     check(audit["manifest"] == manifest, "manifest")
+    reference = Path(__file__).resolve().parents[1] / "tests/golden/stores.json"
+    pinned = json.loads(reference.read_bytes())[folder.name]
+    check(session_reference(audit, manifest, commit) == pinned["session"], "session parameters")
+    expected_binding = store_binding(audit["session_payload"])
     files = ("economic.jsonl", "report.json", "recovery.jsonl")
     for file in files:
         check(digest(folder / file) == audit["hashes"][file], file)
@@ -57,6 +121,7 @@ def audit_case(folder, expected, manifest, commit):
     marks = {}
     trades = {}
     external = {}
+    turnovers = Counter()
     flows = Counter()
     cash = posted = Fraction(10000)
     fees = Fraction(0)
@@ -71,12 +136,15 @@ def audit_case(folder, expected, manifest, commit):
         elif e["kind"] == "FILL":
             q = p["quantity"]
             price = Fraction(p["price"])
+            turnovers[e["order"], q > 0] += abs(q) * price
             positions[symbol] += q
             cash -= q * price
             flows[symbol] -= q * price
             trade = e["trade"]
             check(trade not in trades and trade not in external, "duplicate trade")
             if e["intent"] is None:
+                evidence = evidence_digest("rms-fill", trade, q, ["decimal", p["price"]])
+                check(evidence == p["evidence"], "RMS evidence")
                 external[trade] = (
                     symbol,
                     q,
@@ -103,6 +171,7 @@ def audit_case(folder, expected, manifest, commit):
             check(dict(flows) == {"syn:ALPHA": -4, "syn:BETA": 8}, "signed P&L")
     check(cash - fees == posted == Fraction(balance["cash"]), "cash")
     check(fees == Fraction(balance["fees"]) + Fraction(balance["fixed"]), "costs")
+    check(fees == order_fees(turnovers, folder.name == "fee-b"), "scheduled fees")
     equity = posted + sum(q * marks[s] for s, q in exposure.items())
     check(equity == Fraction(balance["equity"]), "equity")
     final = events[-1]["payload"]
@@ -126,6 +195,7 @@ def audit_case(folder, expected, manifest, commit):
             )
             role, pair, experiment, binding = metadata[0]
             check(role == store and experiment == audit["experiment"], "store identity")
+            check(binding == expected_binding, "session binding")
             identities.add((pair, binding))
             if store == "engine":
                 receipts = {
@@ -146,6 +216,13 @@ def audit_case(folder, expected, manifest, commit):
                     dict(db.execute("SELECT * FROM positions WHERE quantity!=0")) == exposure,
                     "positions",
                 )
+                episodes = db.execute("SELECT * FROM episodes ORDER BY id")
+                columns = [field[0] for field in episodes.description]
+                check(
+                    [dict(zip(columns, row, strict=True)) for row in episodes]
+                    == report["episodes"],
+                    "episodes",
+                )
                 for stream in ("economic", "recovery"):
                     lines = db.execute(
                         "SELECT line FROM streams WHERE stream=? ORDER BY seq", (stream,)
@@ -157,7 +234,7 @@ def audit_case(folder, expected, manifest, commit):
                     )
             else:
                 deliveries = {
-                    t: (i, q, Fraction(v), execution_digest(t, i, q, v, start, at))
+                    t: (i, q, Fraction(v), evidence_digest("execution", t, i, q, v, start, at))
                     for t, i, q, v, start, at in db.execute(
                         "SELECT trade,intent,qty,price,start,evaluated FROM deliveries"
                     )
@@ -211,6 +288,7 @@ def audit_case(folder, expected, manifest, commit):
                     not db.execute("SELECT 1 FROM slots WHERE used>budget OR used<0").fetchone(),
                     "liquidity",
                 )
+            check(store_reference(db) == pinned[store], f"{store} execution rows")
     check(len(identities) == 1, "store pair")
     return audit, report, pair
 

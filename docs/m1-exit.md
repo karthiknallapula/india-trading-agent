@@ -144,3 +144,33 @@ have the correct roles, schema and experiment and share the same pair ID and
 manifest binding. Two exports must have distinct pair IDs for each script.
 These checks detect inconsistent local evidence. They do not authenticate
 the producer of an export.
+
+### RC-3.17 verification of execution records
+
+Generate both roots again with the commands above. Earlier exports lack the
+canonical session payload in `audit.json`. Retain them with their original
+checker. The new checker requires the supplied commit and the digest of the
+exported input in that payload. It pins the remaining parameters and the run
+specification against `tests/golden/stores.json`, then derives the binding
+through the guard, ledger, exchange and journal layers for each database.
+
+For the eight synthetic scripts, the checker also
+
+- compares the episode rows directly with the sealed report
+- reconstructs RMS fill evidence and computes daily fees from per-order
+  turnover under schedule A or B using rational arithmetic
+- compares each store with its own logical row digest, including observations,
+  outboxes, working reports and receipts, orders and evaluation qualifications.
+
+The digest covers column names and sorted JSON rows in table-name order,
+with binary values encoded as hex. It excludes SQLite internal tables,
+`meta` (role, experiment, pair and binding checked separately) and `research`
+(raw decisions contain revision-specific identifiers). It does not compare
+database files byte for byte. The initial execution digests matched two
+4d777da exports and a fresh fixture run. Review any differences in the
+underlying rows before replacing references.
+
+Run `uv run --locked pytest -q tests/test_acceptance.py tests/test_identity.py`
+for the mutation and identity checks. The references detect changes to these
+fixtures. They cannot establish that the original simulator was economically
+correct or authenticate who ran it. Independent reproduction is still pending.

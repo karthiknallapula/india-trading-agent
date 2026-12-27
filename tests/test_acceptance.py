@@ -1,5 +1,6 @@
 """Run the supplementary scripts and the independent, standard-library export checker."""
 
+import json
 import runpy
 import shutil
 import sqlite3
@@ -7,6 +8,7 @@ import tempfile
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,8 @@ from trading.simulation.acceptance import _export_case, movement_dataset
 from trading.simulation.provenance import Source
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK = runpy.run_path(str(ROOT / "tools/check_m1.py"))["audit_case"]
+CHECKER = runpy.run_path(str(ROOT / "tools/check_m1.py"))
+CHECK = CHECKER["audit_case"]
 GOLD = dict(
     (name, hashes)
     for name, *hashes in (
@@ -38,9 +41,10 @@ def feed(tmp_path_factory):
 def tamper(folder, store, sql, reason, check):
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         altered = shutil.copytree(folder, Path(tmp) / folder.name)
-        with closing(sqlite3.connect(altered / f"{store}.sqlite")) as db:
-            with db:
-                assert db.execute(sql).rowcount == 1
+        for target in ("engine", "venue") if store == "both" else (store,):
+            with closing(sqlite3.connect(altered / f"{target}.sqlite")) as db:
+                with db:
+                    assert db.execute(sql).rowcount == 1
         with pytest.raises(ValueError, match=reason):
             check(altered)
 
@@ -117,3 +121,57 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees):
             check,
         )
         tamper(folder, "venue", "UPDATE meta SET pair='other'", "store pair", check)
+
+
+@pytest.fixture(scope="module")
+def base_export(tmp_path_factory, feed):
+    folder = tmp_path_factory.mktemp("mutations") / "base"
+    _export_case(folder, feed, SOURCE, SOURCE.head)
+    expected = (ROOT / "tests/golden/replay.sha256").read_text().splitlines()[0].split()[1:]
+
+    def check(path):
+        CHECK(path, expected, feed.digest, SOURCE.head)
+
+    check(folder)
+    return folder, check
+
+
+@pytest.mark.parametrize(
+    "store,edit,reason",
+    [
+        ("engine", "UPDATE episodes SET net='999'", "episodes"),
+        ("both", "UPDATE meta SET manifest=printf('%064d',0)", "session binding"),
+        ("engine", "UPDATE observed SET kind='altered'", "engine execution rows"),
+        ("engine", "UPDATE outbox SET body='{}'", "engine execution rows"),
+        ("engine", "UPDATE cancel_outbox SET attempts=99", "engine execution rows"),
+        ("engine", "UPDATE working_receipts SET reported='altered'", "engine execution rows"),
+        ("venue", "UPDATE orders SET body='{}'", "venue execution rows"),
+        ("venue", "UPDATE evaluations SET qualified=1-qualified", "venue execution rows"),
+        ("venue", "UPDATE working_reports SET due='altered'", "venue execution rows"),
+    ],
+)
+def test_altered_execution_rows(base_export, store, edit, reason):
+    folder, check = base_export
+    tamper(folder, store, edit + " WHERE rowid=1", reason, check)
+
+
+def test_altered_session_payload(base_export, tmp_path):
+    folder, check = base_export
+    altered = shutil.copytree(folder, tmp_path / folder.name)
+    audit_path = altered / "audit.json"
+    audit = json.loads(audit_path.read_bytes())
+    audit["session_payload"] += " "
+    audit_path.write_text(json.dumps(audit))
+    with pytest.raises(ValueError, match="session parameters"):
+        check(altered)
+
+
+def test_checker_fee_schedule():
+    # Two buys and two sells with the same turnover. Round only the daily sum.
+    turnovers = {
+        (order, buy): Fraction(value)
+        for order, value in enumerate((400, 600))
+        for buy in (False, True)
+    }
+    assert CHECKER["order_fees"](turnovers, False) == Fraction("23.96")
+    assert CHECKER["order_fees"](turnovers, True) == Fraction("23.95")

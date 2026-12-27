@@ -42,9 +42,13 @@ def _encode(value):
     raise TypeError("Unsupported identity value")
 
 
+def logical_payload(kind: str, *parts) -> str:
+    """Canonical ASCII input for a logical identity."""
+    return json.dumps(["replay-v1", kind, _encode(parts)], separators=(",", ":"), ensure_ascii=True)
+
+
 def logical_key(kind: str, *parts) -> str:
-    raw = json.dumps(["replay-v1", kind, _encode(parts)], separators=(",", ":"), ensure_ascii=True)
-    return sha256(raw.encode("ascii")).hexdigest()
+    return sha256(logical_payload(kind, *parts).encode("ascii")).hexdigest()
 
 
 def candle_key(c: Candle) -> str:
