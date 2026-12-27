@@ -22,7 +22,11 @@ def test_benchmark_workload(tmp_path):
     actual = json.loads(output.read_text())
     baseline = json.loads((ROOT / "benchmarks/baseline-linux.json").read_text())
     assert actual["schema"] == baseline["schema"] == "m1-r15-v1"
-    assert actual["workload"] == baseline["workload"]
+    # Preserve the historical timing sample. RC-3.18 changed reserves and
+    # episode budgets, so validate the replay against the current base case.
+    rows = (ROOT / "tests/golden/replay.sha256").read_text().splitlines()
+    base = next(row.split()[1:] for row in rows if row.startswith("base "))
+    assert actual["workload"] == {**baseline["workload"], "replay_hashes": base}
     assert actual["workload"]["events"] == 200
     assert actual["workload"]["rows"] == 1101
     assert actual["workload"]["query_rows"] == 470

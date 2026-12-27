@@ -1528,8 +1528,10 @@ uv run --locked python -m benchmarks.offline --warmups 1 --repeats 7 --output ru
 ```
 
 [Raw Linux baseline](benchmarks/baseline-linux.json), 24 December 2026.
-The timings are historical. The two expected replay hashes track the current
-base fixture and were refreshed for RC-3.13.
+The timings are historical. The archived replay hashes were refreshed for
+RC-3.13. From RC-3.18 the workload test reads the current base hashes from
+`tests/golden/replay.sha256` and checks all other workload fields against
+the archived sample.
 The host exposed an AMD EPYC 9V74 CPU, Linux x86-64, Python 3.12.16 and
 uv 0.13.15. One process used seed 42, a fresh temporary directory per pass
 and a monotonic timer. The first pass was excluded. OS caches were left in
