@@ -1342,7 +1342,8 @@ manifest under `movement-input`. The other seven scripts share `input`.
 | rms | External risk manager covers four ALPHA shares at 101 | −4 | 23.96 | 9,972.04 |
 | fee-b | Use fictional fee schedule B | 0 | 23.95 | 9,976.05 |
 
-All five end flat. COMPLETE means the session reconciled. The movement
+All five end flat. The RMS script now ends QUALIFIED_RMS and reports
+equity before any unknown additional square-off charge. The movement
 script still records a triggered, unfilled stop and the RMS script retains
 the external intervention. Neither event should be counted as a normal
 protective fill.
@@ -1370,19 +1371,36 @@ Source revision, store pair and execution instance remain separate provenance
 checks. Use the matching reader for older FINAL records and generate fresh
 exports for this release.
 
-### RC-3.12 residual position stress (AUD-17)
+### RC-3.20 residual stress and qualifications (AUD-27 and AUD-28)
 
-The final report and FINAL event sum the stress of all remaining positions.
-Each long contributes shares times the difference between its fresh mark
-and the lower price band. For example, four shares marked at ₹150 with a
-₹140.05 floor contribute ₹39.80. A short with ₹40 of stress brings the
-total to ₹79.80. The short calculation is unchanged.
+The report and FINAL record use `MARK_TO_ADVERSE_PRICE` for all residuals.
+A long moves from its fresh mark to the lower band. A short moves to the
+higher of its upper band and its mark increased by the configured shock
+(10% for the acceptance fixtures). Each entry in `stress_components` shows
+the signed quantity, opening notional, mark, adverse price and both losses.
+For four shares short at ₹100, marked at ₹95 with a ₹110 upper band,
+`from_opening` is ₹40 and `from_mark` is ₹60. Only ₹60 enters the total.
 
-The report uses the last in-session band at close, or the currently effective
-band for an interrupted session. A missing band, missing or stale mark, or
-a long mark outside the applicable band or tick grid makes the entire stress
-total unknown (`null`). Flat sessions report zero. Open positions still
-require INCOMPLETE_CRITICAL, regardless of stress.
+The last in-session band applies at close. An interrupted run uses the band
+effective at interruption. A missing band, a stale or missing mark, or a mark
+outside the band or tick grid makes the affected loss and total unknown.
+Flat sessions report zero. The separate `balance.stress` field measures live
+order risk with fees. It can be null when bands expire before final drain.
+Open exposure always gives INCOMPLETE_CRITICAL.
+
+Use the full `qualifiers` list for analysis. The primary result gives priority
+to critical issues, then missed exit data, unresolved bands and RMS actions.
+For example, a missing deadline bar during an outage can leave both
+QUALIFIED_EXIT_DATA and QUALIFIED_UNRESOLVED_BAND in the list. Cap controls
+remain separate. A flat RMS session is qualified even if the charge is known.
+
+The report and FINAL list RMS instructions in `external_actions`. Ordinary
+schedule fees apply to fills. The additional per-intervention charge defaults
+to unknown (`null`), so the reported equity excludes that unknown cost.
+For a synthetic sensitivity run, use `paired(feed, commit, rms_charge=Decimal("7.25"))`
+to book ₹7.25 once per nonzero RMS fill. This all-inclusive assumption changes
+the fee profile and run identity. Zero explicitly models a free intervention.
+No broker tariff is inferred. Use the original reader for earlier FINAL records.
 
 Each case exports report.json, economic.jsonl, recovery.jsonl and audit.json
 alongside two local SQLite stores. The original three scripts use economic

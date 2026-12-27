@@ -6,24 +6,79 @@ from decimal import Decimal as D
 from hashlib import sha256
 
 from .accounting import exact
-from .events import CAP_CONTROLS, Fill, Final, MissedExit, Posting, canonical, parse_line
+from .events import (
+    CAP_CONTROLS,
+    QUALIFIERS,
+    ExternalAction,
+    Fill,
+    Final,
+    MissedExit,
+    Posting,
+    ResidualStress,
+    canonical,
+    parse_line,
+)
 from .matching import short_stress
 from .run import external_id, h
 from .stores import stamp
 
 
 @exact
-def verify(session, b):
+def residual_stress(symbol, quantity, opening, mark, band, fraction):
+    """Unbooked price loss to one adverse endpoint, on both reference bases."""
+    adverse = from_mark = from_opening = None
+    if mark is not None and band is not None and band.permits(mark):
+        if quantity > 0:
+            adverse = band.lower
+            from_mark = quantity * (mark - adverse)
+            from_opening = max(D(0), opening - quantity * adverse)
+        else:
+            adverse = max(band.upper, mark * (1 + fraction))
+            from_mark = -quantity * (adverse - mark)
+            from_opening = short_stress(-quantity, opening, band.upper, mark, fraction)
+    return ResidualStress(
+        instrument=symbol,
+        quantity=quantity,
+        opening_notional=opening,
+        mark=mark,
+        adverse_price=adverse,
+        from_mark=from_mark,
+        from_opening=from_opening,
+    )
+
+
+def external_actions(j):
+    return tuple(
+        ExternalAction(
+            kind="RMS",
+            instrument=r["instrument"],
+            notice=datetime.fromisoformat(r["notice"]),
+            price=D(r["price"]),
+            survivor=r["survivor"],
+            trade=r["trade"],
+            quantity=r["quantity"],
+            charge=(
+                None if r["quantity"] is None else j.policy.rms_charge if r["quantity"] else D(0)
+            ),
+        )
+        for r in j.venue.db.execute("SELECT * FROM interventions ORDER BY rowid")
+    )
+
+
+@exact
+def verify(session, b, *, components=None):
     j = session.j
     inventory = {s: [] for s in session.symbols}
     cash = j.policy.opening
     fees = realized = posted = D(0)
     trades = {}
     interventions = {}
+    rms_charges = []
     for line in j.stores.lines():
         r = parse_line(line)
         p = r.payload
         if isinstance(p, Posting):
+            rms_charges.extend((r.trade, v) for name, v in p.costs if name == "RMS")
             posted += p.cash
             fees += sum(v for _, v in p.costs)
         if isinstance(p, Fill):
@@ -88,6 +143,10 @@ def verify(session, b):
             )
     if external != interventions:
         raise ValueError("Intervention mismatch")
+    charge = j.policy.rms_charge
+    expected_charges = [] if charge is None else [(tid, charge) for tid in interventions]
+    if rms_charges != expected_charges:
+        raise ValueError("RMS charge mismatch")
     if (
         cash - fees != b.cash
         or posted + j.policy.opening != b.cash
@@ -108,22 +167,17 @@ def verify(session, b):
             exposure[symbol] = n
             mark, fresh = j.mark_for(symbol)
             marked = None if marked is None or not fresh else marked + n * mark
-            if stress is None:
-                continue
-            band = j.market.band(symbol, band_at, j.now)
-            if not fresh or band is None:
-                stress = None
-            elif n > 0:
-                # An inconsistent mark cannot establish downside to the lower band.
-                stress = stress + n * (mark - band.lower) if band.permits(mark) else None
-            else:
-                stress += short_stress(
-                    -n,
-                    -sum(q * p for q, p in lots),
-                    band.upper,
-                    mark,
-                    session.scenario.stress_fraction,
-                )
+            item = residual_stress(
+                symbol,
+                n,
+                abs(sum(q * p for q, p in lots)),
+                mark if fresh else None,
+                j.market.band(symbol, band_at, j.now),
+                session.scenario.stress_fraction,
+            )
+            if components is not None:
+                components.append(item)
+            stress = None if stress is None or item.from_mark is None else stress + item.from_mark
     if marked is not None and marked != b.equity:
         raise ValueError("Marked equity mismatch")
     return exposure, stress, len(trades) + len(interventions)
@@ -209,16 +263,15 @@ def finalize(session, *, interrupted=False):
     if "SCANNER_FAILURE" in blocks:
         issues.append("SCANNER_FAILURE")
     b = j.balance()
-    exposure, stress, count = verify(session, b)
+    components = []
+    exposure, stress, count = verify(session, b, components=components)
     if not b.fresh or b.equity is None:
         issues.append("unpriced")
     incidents = [
         r[0]
         for r in j.db.execute("SELECT DISTINCT kind FROM observed WHERE kind!='SLOT' ORDER BY kind")
     ]
-    result = "COMPLETE"
-    if "QUALIFIED_UNRESOLVED_BAND" in incidents:
-        result = "QUALIFIED_UNRESOLVED_BAND"
+    actions = external_actions(j)
     missed = tuple(
         MissedExit(
             instrument=r["instrument"],
@@ -230,8 +283,13 @@ def finalize(session, *, interrupted=False):
             WHERE qualified=1 AND quality!='UNRESOLVED_BAND' ORDER BY start,instrument"""
         )
     )
+    flags = set(incidents)
+    if actions:
+        flags.add("QUALIFIED_RMS")
     if missed:
-        result = "QUALIFIED_EXIT_DATA"
+        flags.add("QUALIFIED_EXIT_DATA")
+    qualifiers = tuple(q for q in QUALIFIERS if q in flags)
+    result = qualifiers[-1] if qualifiers else "COMPLETE"
     if issues or exposure:
         result = "INCOMPLETE_CRITICAL"
     identity = run_identity(session)
@@ -242,7 +300,11 @@ def finalize(session, *, interrupted=False):
         open=exposure,
         stress=stress,
         trades=count,
-        balance=asdict(b),
+        balance=dict(asdict(b), stress_basis="LIVE_ORDER_RISK_WITH_FEES"),
+        stress_basis="MARK_TO_ADVERSE_PRICE",
+        stress_components=[item.model_dump() for item in components],
+        qualifiers=list(qualifiers),
+        external_actions=[action.model_dump() for action in actions],
         issues=issues,
         incidents=incidents,
         episodes=[dict(r) for r in j.db.execute("SELECT * FROM episodes ORDER BY id")],
@@ -267,6 +329,10 @@ def finalize(session, *, interrupted=False):
                 kind="FINAL",
                 **identity,
                 result=result,
+                qualifiers=qualifiers,
+                external_actions=actions,
+                stress_basis=report["stress_basis"],
+                stress_components=tuple(components),
                 controls=controls,
                 missed_exits=missed,
                 unresolved=sum(map(abs, exposure.values())),

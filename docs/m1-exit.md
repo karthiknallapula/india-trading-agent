@@ -202,3 +202,18 @@ to each sealed identity field and interrupted passes. Check that the earlier
 economic records and recovery streams remain identical to RC-3.18 on the
 same inputs. Only FINAL and the report should acquire new identity data.
 The hashes support consistency checks. They do not authenticate a producer.
+
+### RC-3.20 stress and external actions
+
+Generate fresh paired exports with the current reader. In the eight fixed
+scripts, the checker uses FIFO opening notionals, fresh marks, the closing
+bands and the fixture's 10% short shock to reprice residual losses with exact
+fractions. It compares the full qualifier list and external actions with venue
+records. The RMS case now returns QUALIFIED_RMS. Its ₹9,972.04 equity excludes
+the unknown additional intervention charge.
+
+Run `uv run --locked pytest -q tests/test_acceptance.py tests/test_replay.py`
+to cover the ₹60 mark-based versus ₹40 opening-based short loss, a simultaneous
+outage and missed exit, a configured RMS fee after reconciliation and a
+coordinated edit to the reported stress values. Preserve the unpriced result
+for stale inputs. Independent review remains pending.

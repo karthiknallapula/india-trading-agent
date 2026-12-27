@@ -80,7 +80,8 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees, base_export):
     if case in ("movement", "rms", "restart"):
         assert final.experiment == baseline.experiment
         assert (final.payload.manifest != baseline.payload.manifest) == (case == "movement")
-    assert report["result"] == "COMPLETE" and report["open"] == {}
+    assert report["result"] == ("QUALIFIED_RMS" if case == "rms" else "COMPLETE")
+    assert report["open"] == {}
     assert report["trades"] == 4 and report["balance"]["realized"] == gross
     assert report["balance"]["fees"] == Decimal(fees)
     assert report["balance"]["equity"] == 10000 + gross - Decimal(fees)
@@ -98,6 +99,10 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees, base_export):
         )
     if case == "rms":
         assert {"EXTERNAL", "RMS_ACTION"} <= set(report["incidents"])
+        assert report["qualifiers"] == ["QUALIFIED_RMS"]
+        (action,) = final.payload.external_actions
+        assert action.quantity == 4 and action.price == 101 and action.charge is None
+        assert report["external_actions"] == [action.model_dump()]
         # Even with the original RMS file hashes, changing the directory
         # and unsealed label cannot turn an intervention into a base run.
         relabelled = shutil.copytree(folder, tmp_path / "base")
@@ -207,3 +212,38 @@ def test_final_identity_tamper(base_export, field):
     event["payload"][field] = "0" * 64
     with pytest.raises(ValueError, match="Final identity"):
         parse_line(canonical(event))
+
+
+def test_checker_reprices_residual_from_mark(base_export):
+    base, _ = base_export
+    audit = json.loads((base / "audit.json").read_bytes())
+    item = dict(
+        instrument="syn:ALPHA",
+        quantity=-4,
+        opening_notional="400",
+        mark="95",
+        adverse_price="110",
+        from_mark="60",
+        from_opening="40",
+    )
+    report = dict(
+        stress_basis="MARK_TO_ADVERSE_PRICE",
+        stress="60",
+        stress_components=[item],
+        open={"syn:ALPHA": -4},
+        balance=dict(stress=None, stress_basis="LIVE_ORDER_RISK_WITH_FEES"),
+    )
+
+    def verify():
+        # Both sealed copies agree. Only independent repricing catches the edit.
+        CHECKER["check_stress"](
+            audit, report, report.copy(), {"syn:ALPHA": 95}, {"syn:ALPHA": -400}
+        )
+
+    verify()
+    report["stress"] = "40"
+    with pytest.raises(ValueError, match="stress total"):
+        verify()
+    item["from_mark"] = "40"
+    with pytest.raises(ValueError, match="residual stress"):
+        verify()

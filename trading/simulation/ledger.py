@@ -123,6 +123,8 @@ class FundedReplay(Replay):
         value = abs(signed) * price
         prior = self.prior(key)
         costs = self.fees.delta("BUY" if signed > 0 else "SELL", value, prior)
+        if ids.get("intent") is None and self.policy.rms_charge is not None:
+            costs += (("RMS", self.policy.rms_charge),)
         lots, p = allocate(self.lots(symbol), tid, signed, price, costs)
         self.db.execute("DELETE FROM fifo WHERE instrument=?", (symbol,))
         self.db.executemany(

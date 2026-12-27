@@ -44,8 +44,12 @@ class Scenario:
 
     def profiles(self):
         return (
-            h("risk", self.limits, self.policy.model_dump(exclude={"schedules", "fixed"})),
-            h("fees", self.policy.schedules, self.policy.fixed),
+            h(
+                "risk",
+                self.limits,
+                self.policy.model_dump(exclude={"schedules", "fixed", "rms_charge"}),
+            ),
+            self.policy.fee_profile(),
             h(
                 "venue",
                 "integration-v1",
@@ -82,7 +86,7 @@ RSI = FeatureSpec(minutes=1, name="rsi", period=2)
 ATR = FeatureSpec(minutes=1, name="atr", period=3, required=False)
 
 
-def paired(feed, commit, *, case="base", fees="A"):
+def paired(feed, commit, *, case="base", fees="A", rms_charge=None):
     if feed.dataset.source.generator_version != SESSION:
         raise ValueError("Expected paired session fixture")
     session = feed.dataset.sessions[-1]
@@ -127,6 +131,7 @@ def paired(feed, commit, *, case="base", fees="A"):
     m = Market(session=session, bands=tuple(bands), participation=D("0.1"), entry_ttl_us=180000000)
     policy = Policy(
         opening=D(10000),
+        rms_charge=rms_charge,
         schedules=(Schedule(start=day, end=day + timedelta(days=1), known=start, scenario=fees),),
         daily_cap=D(500),
         drawdown_cap=D(500),
@@ -166,8 +171,8 @@ def paired(feed, commit, *, case="base", fees="A"):
         ttl_us=m.entry_ttl_us,
         reconcile_timeout_us=limits.reconcile_us,
     )
-    risk = h("risk", limits, policy.model_dump(exclude={"schedules", "fixed"}))
-    charges = h("fees", policy.schedules, policy.fixed)
+    risk = h("risk", limits, policy.model_dump(exclude={"schedules", "fixed", "rms_charge"}))
+    charges = policy.fee_profile()
     venue = h(
         "venue", "integration-v1", case, D("0.10"), m.model_dump(exclude={"bands", "session"})
     )

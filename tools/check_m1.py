@@ -131,6 +131,83 @@ def check_identity(case, audit, report, event):
     return actions
 
 
+def check_stress(audit, report, final, marks, inventory):
+    """Reprice the acceptance book with fractions and the last in-session band."""
+    for key in ("stress", "stress_basis", "stress_components"):
+        check(report[key] == final[key], "sealed stress")
+    check(report["stress_basis"] == "MARK_TO_ADVERSE_PRICE", "stress basis")
+    balance = report["balance"]
+    check(balance["stress_basis"] == "LIVE_ORDER_RISK_WITH_FEES", "balance basis")
+    # All acceptance scripts drain after the live bands expire.
+    check(balance["stress"] == (None if report["open"] else "0"), "live stress")
+    market = dict(json.loads(audit["session_payload"])[2][1][2][1])
+    close = dict(market["session"][1])["close_at"][1]
+    bands = [dict(b[1]) for b in market["bands"][1]]
+    components = report["stress_components"]
+    check(len(components) == len(report["open"]), "stress count")
+    check({c["instrument"]: c["quantity"] for c in components} == report["open"], "stress book")
+    total = Fraction(0)
+    for item in components:
+        symbol, n = item["instrument"], item["quantity"]
+        active = [
+            b
+            for b in bands
+            if b["instrument"] == symbol
+            and b["effective"][1] < close <= b["until"][1]
+            and b["published"][1] <= close
+        ]
+        check(len(active) == 1, "expected a unique closing band")
+        band = active[0]
+        mark = marks[symbol]
+        low, high = Fraction(band["lower"][1]), Fraction(band["upper"][1])
+        check(low <= mark <= high and mark % Fraction(band["tick"][1]) == 0, "invalid mark")
+        # The fixed acceptance venue profile uses a ten percent short shock.
+        adverse = low if n > 0 else max(high, mark * Fraction(11, 10))
+        opening = abs(inventory[symbol])
+        current = n * (mark - adverse)
+        original = max(0, (opening if n > 0 else -opening) - n * adverse)
+        check(
+            Fraction(item["mark"]) == mark
+            and Fraction(item["adverse_price"]) == adverse
+            and Fraction(item["opening_notional"]) == opening
+            and Fraction(item["from_opening"]) == original
+            and Fraction(item["from_mark"]) == current,
+            "residual stress",
+        )
+        total += current
+    check(Fraction(report["stress"]) == total, "stress total")
+
+
+def check_qualifiers(db, report, final, external):
+    """Acceptance fixtures use an unknown extra charge for RMS square-offs."""
+    actions = [
+        dict(
+            schema_version=1,
+            kind="RMS",
+            instrument=symbol,
+            trade=trade,
+            quantity=q,
+            price=str(price),
+            notice=notice.isoformat(timespec="microseconds").replace("+00:00", "Z"),
+            survivor=None,
+            charge=None,
+        )
+        for trade, (symbol, q, price, notice, _) in external.items()
+    ]
+    check(report["external_actions"] == final["external_actions"] == actions, "external actions")
+    qualities = {r[0] for r in db.execute("SELECT quality FROM evaluations WHERE qualified=1")}
+    flags = []
+    if actions:
+        flags.append("QUALIFIED_RMS")
+    if "UNRESOLVED_BAND" in qualities:
+        flags.append("QUALIFIED_UNRESOLVED_BAND")
+    if qualities - {"UNRESOLVED_BAND"}:
+        flags.append("QUALIFIED_EXIT_DATA")
+    check(report["qualifiers"] == final["qualifiers"] == flags, "qualifiers")
+    result = "INCOMPLETE_CRITICAL" if report["open"] else flags[-1] if flags else "COMPLETE"
+    check(report["result"] == result, "qualification result")
+
+
 def audit_case(folder, expected, manifest, commit):
     audit = json.loads((folder / "audit.json").read_bytes())
     check(audit["commit"] == commit and not audit["source"]["dirty"], "source")
@@ -251,6 +328,12 @@ def audit_case(folder, expected, manifest, commit):
                     dict(db.execute("SELECT * FROM positions WHERE quantity!=0")) == exposure,
                     "positions",
                 )
+                inventory = Counter()
+                for symbol, quantity, price in db.execute(
+                    "SELECT instrument,quantity,price FROM fifo"
+                ):
+                    inventory[symbol] += quantity * Fraction(price)
+                check_stress(audit, report, final, marks, inventory)
                 episodes = db.execute("SELECT * FROM episodes ORDER BY id")
                 columns = [field[0] for field in episodes.description]
                 check(
@@ -328,6 +411,8 @@ def audit_case(folder, expected, manifest, commit):
                     "liquidity",
                 )
             check(store_reference(db) == pinned[store], f"{store} execution rows")
+            if store == "venue":
+                check_qualifiers(db, report, final, external)
     check(len(identities) == 1, "store pair")
     return audit, report, pair
 

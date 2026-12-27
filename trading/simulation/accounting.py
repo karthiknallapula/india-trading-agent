@@ -12,6 +12,7 @@ from pydantic import Field, model_validator
 from trading.domain.common import Count, Model, Price, UtcTimestamp
 
 from .events import Posting
+from .run import h
 
 ZERO = D(0)
 Amount = Annotated[D, Field(ge=0, allow_inf_nan=False)]
@@ -79,10 +80,16 @@ class Policy(Model):
     opening: Price
     schedules: tuple[Schedule, ...]
     fixed: Amount = ZERO
+    rms_charge: Amount | None = Field(default=None, exclude_if=lambda value: value is None)
     daily_cap: Price
     drawdown_cap: Price
     gap_ticks: Count = 1
     horizon: Count = 3
+
+    def fee_profile(self):
+        if self.rms_charge is None:
+            return h("fees", self.schedules, self.fixed)
+        return h("fees", self.schedules, self.fixed, self.rms_charge)
 
     def select(self, day, as_of):
         valid = [s for s in self.schedules if s.start <= day < s.end and s.known <= as_of]

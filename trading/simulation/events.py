@@ -4,6 +4,7 @@ import json
 import unicodedata
 from datetime import UTC, datetime
 from decimal import Decimal
+from fractions import Fraction
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter, model_validator
@@ -163,6 +164,31 @@ class MissedExit(Model):
 CAP_CONTROLS = ("LOSS_CAP", "DRAWDOWN_CAP")
 
 
+class ResidualStress(Model):
+    instrument: Identifier
+    quantity: int
+    opening_notional: Price
+    mark: Price | None
+    adverse_price: Price | None
+    from_mark: Finite | None
+    from_opening: Finite | None
+
+
+class ExternalAction(Model):
+    kind: Literal["RMS"]
+    instrument: Identifier
+    notice: UtcTimestamp
+    price: Price
+    survivor: Sha256 | None
+    trade: Sha256 | None
+    quantity: int | None
+    charge: Annotated[Finite, Field(ge=0)] | None
+
+
+Qualifier = Literal["QUALIFIED_RMS", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA"]
+QUALIFIERS = ("QUALIFIED_RMS", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA")
+
+
 class Final(Model):
     kind: Literal["FINAL"]
     manifest: Sha256
@@ -170,11 +196,19 @@ class Final(Model):
     actions_digest: Sha256
     run_id: Sha256
     result: Literal[
-        "COMPLETE", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"
+        "COMPLETE",
+        "QUALIFIED_RMS",
+        "QUALIFIED_UNRESOLVED_BAND",
+        "QUALIFIED_EXIT_DATA",
+        "INCOMPLETE_CRITICAL",
     ]
     controls: tuple[Literal["LOSS_CAP", "DRAWDOWN_CAP"], ...] = Field(
         default=(), exclude_if=lambda codes: not codes
     )
+    qualifiers: tuple[Qualifier, ...]
+    external_actions: tuple[ExternalAction, ...]
+    stress_basis: Literal["MARK_TO_ADVERSE_PRICE"]
+    stress_components: tuple[ResidualStress, ...]
     missed_exits: tuple[MissedExit, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     evidence: tuple[Sha256, ...]
     unresolved: Count
@@ -184,7 +218,21 @@ class Final(Model):
     def status(self):
         if self.controls != tuple(code for code in CAP_CONTROLS if code in self.controls):
             raise ValueError("Duplicate or unordered cap controls")
-        if self.result == "QUALIFIED_EXIT_DATA" and not self.missed_exits:
+        if self.qualifiers != tuple(q for q in QUALIFIERS if q in self.qualifiers):
+            raise ValueError("Invalid qualifiers")
+        if bool(self.external_actions) != ("QUALIFIED_RMS" in self.qualifiers):
+            raise ValueError("Missing external action evidence")
+        if self.result != "INCOMPLETE_CRITICAL" and self.result != (
+            self.qualifiers[-1] if self.qualifiers else "COMPLETE"
+        ):
+            raise ValueError("Inconsistent primary result")
+        if sum(abs(c.quantity) for c in self.stress_components) != self.unresolved:
+            raise ValueError("Unreconciled stress exposure")
+        values = [c.from_mark for c in self.stress_components]
+        total = None if None in values else sum(map(Fraction, values))
+        if self.stress != total:
+            raise ValueError("Unreconciled stress total")
+        if bool(self.missed_exits) != ("QUALIFIED_EXIT_DATA" in self.qualifiers):
             raise ValueError("Missing exit evidence")
         if self.missed_exits and self.result not in ("QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"):
             raise ValueError("Unreported missed exit")

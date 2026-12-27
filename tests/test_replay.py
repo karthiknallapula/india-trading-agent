@@ -618,3 +618,68 @@ def test_cross_symbol_change_requires_fresh_decision(tmp_path):
         assert [o.instrument_id for _, o in s.j.orders(purpose="ENTRY")] == ["syn:BETA"]
     finally:
         s.close()
+
+
+def test_profitable_locked_short_stresses_from_mark(tmp_path):
+    data = generate_session()
+    change = data.sessions[-1].open_at + timedelta(minutes=11)
+    rows = tuple(
+        c.model_copy(update=dict(open=D(95), high=D(95), low=D(95), close=D(95)))
+        if c.instrument_id == "syn:ALPHA" and c.start_at >= change
+        else c
+        for c in data.candles
+    )
+    feed = FrozenFeed(publish_dataset(tmp_path / "input", replace(data, candles=rows)))
+    session = Session(tmp_path / "short", feed, paired(feed, COMMIT, case="lock"))
+    try:
+        report = session.play()
+        final = parse_line(list(session.j.stores.lines())[-1]).payload
+        (item,) = final.stress_components
+        assert item.quantity == -4 and item.opening_notional == 400
+        assert item.mark == 95 and item.adverse_price == 110
+        assert item.from_opening == 40
+        assert item.from_mark == report["stress"] == final.stress == 60
+        assert report["stress_components"] == [item.model_dump()]
+        assert report["balance"]["stress"] is None
+        assert report["balance"]["stress_basis"] == "LIVE_ORDER_RISK_WITH_FEES"
+        assert final.stress_basis == "MARK_TO_ADVERSE_PRICE"
+    finally:
+        session.close()
+
+
+def test_outage_and_missed_exit_keep_both_qualifiers(tmp_path):
+    data = generate_session()
+    start = data.sessions[-1].open_at + timedelta(minutes=15)
+    rows = tuple(c for c in data.candles if (c.instrument_id, c.start_at) != ("syn:BETA", start))
+    feed = FrozenFeed(publish_dataset(tmp_path / "input", replace(data, candles=rows)))
+    session = Session(tmp_path / "mixed", feed, paired(feed, COMMIT, case="outage"))
+    try:
+        report = session.play()
+        final = parse_line(list(session.j.stores.lines())[-1]).payload
+        assert final.result == report["result"] == "QUALIFIED_EXIT_DATA"
+        assert (
+            report["qualifiers"]
+            == list(final.qualifiers)
+            == ["QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA"]
+        )
+        assert final.missed_exits[0].instrument == "syn:BETA"
+    finally:
+        session.close()
+
+
+def test_explicit_rms_charge_is_booked_once(tmp_path, feed):
+    scenario = paired(feed, COMMIT, rms_charge=D("7.25"))
+    assert scenario.run.experiment != paired(feed, COMMIT).run.experiment
+    session = Session(tmp_path, feed, scenario)
+    try:
+        session.play(until=session.session.open_at + timedelta(seconds=362))
+        session.j.intervene("syn:ALPHA", D(101))
+        session.j.reconcile()
+        report = session.play()
+        final = parse_line(list(session.j.stores.lines())[-1]).payload
+        assert final.result == "QUALIFIED_RMS"
+        assert final.external_actions[0].charge == D("7.25")
+        assert report["balance"]["fees"] == D("31.21")
+        assert report["balance"]["equity"] == D("9964.79")
+    finally:
+        session.close()
