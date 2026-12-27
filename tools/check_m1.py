@@ -5,7 +5,7 @@ import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -92,6 +92,45 @@ def order_fees(turnovers, schedule_b):
     return Fraction(int(total * 100 + Fraction(1, 2)), 100)
 
 
+def check_identity(case, audit, report, event):
+    """Derive the expected action plan independently of the supplied script label."""
+    market = json.loads(audit["session_payload"])[2][1][2]
+    actions = []
+    if case == "rms":
+        session = dict(market[1])["session"]
+        opened = datetime.fromisoformat(dict(session[1])["open_at"][1])
+        notice = (opened + timedelta(seconds=362)).isoformat(timespec="microseconds")
+        actions.append(("syn:ALPHA", notice, "101", None))
+
+    encoded = ["sequence", [["sequence", row] for row in actions]]
+    actions_digest = evidence_digest("actions", encoded)
+    market_digest = evidence_digest("market", market)
+    experiment = audit["experiment"]
+    manifest = audit["manifest"]
+    run_id = evidence_digest("run", experiment, manifest, market_digest, actions_digest)
+    final = event["payload"]
+    for key, value in (
+        ("manifest", manifest),
+        ("market_digest", market_digest),
+        ("actions_digest", actions_digest),
+        ("run_id", run_id),
+    ):
+        check(report.get(key) == final.get(key) == value, f"sealed {key}")
+    evidence = [audit["hashes"]["report.json"]]
+    cause = evidence_digest("final", run_id, ["sequence", evidence])
+    source = evidence_digest("source", cause, "FINAL", None, None, None, None, None)
+    check(
+        event["kind"] == final["kind"] == "FINAL"
+        and final["evidence"] == evidence
+        and event["cause"] == cause
+        and event["source_key"] == source
+        and event["occurrence"] == 0
+        and event["id"] == evidence_digest("event", experiment, "FINAL", cause, source, 0),
+        "final identity",
+    )
+    return actions
+
+
 def audit_case(folder, expected, manifest, commit):
     audit = json.loads((folder / "audit.json").read_bytes())
     check(audit["commit"] == commit and not audit["source"]["dirty"], "source")
@@ -103,7 +142,6 @@ def audit_case(folder, expected, manifest, commit):
     files = ("economic.jsonl", "report.json", "recovery.jsonl")
     for file in files:
         check(digest(folder / file) == audit["hashes"][file], file)
-    check([audit["hashes"][k] for k in files[: len(expected)]] == expected, "goldens")
     log = (folder / "economic.jsonl").read_bytes()
     events = [json.loads(line) for line in log.splitlines()]
     report_bytes = (folder / "report.json").read_bytes()
@@ -113,6 +151,8 @@ def audit_case(folder, expected, manifest, commit):
         audit["script"] == folder.name and report["case"] == market and not report["issues"],
         "scenario",
     )
+    actions = check_identity(folder.name, audit, report, events[-1])
+    check([audit["hashes"][k] for k in files[: len(expected)]] == expected, "goldens")
     check(len({e["id"] for e in events}) == len(events), "duplicate event")
     check(all(e["experiment"] == audit["experiment"] for e in events), "experiment")
     slots = {}
@@ -175,12 +215,7 @@ def audit_case(folder, expected, manifest, commit):
     equity = posted + sum(q * marks[s] for s, q in exposure.items())
     check(equity == Fraction(balance["equity"]), "equity")
     final = events[-1]["payload"]
-    check(
-        final["kind"] == "FINAL"
-        and final["result"] == report["result"]
-        and final["evidence"] == [expected[1]],
-        "final",
-    )
+    check(final["result"] == report["result"], "final result")
     check(len(slots) == report["slots"] == 48, "schedule")
     identities = set()
     for store in ("engine", "venue"):
@@ -240,6 +275,10 @@ def audit_case(folder, expected, manifest, commit):
                     )
                 }
                 check(deliveries == trades, "deliveries")
+                recorded = db.execute(
+                    "SELECT instrument,notice,price,survivor FROM interventions ORDER BY rowid"
+                ).fetchall()
+                check(recorded == actions, "scripted actions")
                 interventions = {
                     t: (
                         symbol,
@@ -320,6 +359,7 @@ def main():
         sorted(row.split()[0] for row in extra) == ["delay", "fee-b", "movement", "restart", "rms"],
         "supplemental coverage",
     )
+    run_ids = {}
     for row in rows + extra:
         case, *expected = row.split()
         check(len(expected) == (3 if row in extra else 2), "golden fields")
@@ -330,9 +370,12 @@ def main():
         check(a["instance"] != b["instance"] and a["source"] == b["source"], "run provenance")
         check(first_pair != second_pair, "reused store pair")
         check(r == other, "report mismatch")
+        run_ids[case] = r["run_id"]
         print(
             case, r["result"], r["trades"], r["balance"]["fees"], r["balance"]["equity"], r["open"]
         )
+    check(run_ids["base"] == run_ids["restart"], "restart identity")
+    check(len(set(run_ids.values())) == len(run_ids) - 1, "unexpected run identity collision")
 
 
 if __name__ == "__main__":

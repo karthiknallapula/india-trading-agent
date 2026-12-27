@@ -165,6 +165,10 @@ CAP_CONTROLS = ("LOSS_CAP", "DRAWDOWN_CAP")
 
 class Final(Model):
     kind: Literal["FINAL"]
+    manifest: Sha256
+    market_digest: Sha256
+    actions_digest: Sha256
+    run_id: Sha256
     result: Literal[
         "COMPLETE", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA", "INCOMPLETE_CRITICAL"
     ]
@@ -249,6 +253,13 @@ class Record(
         ]
         if times != sorted(times):
             raise ValueError("Noncausal timestamps")
+        if isinstance(self.payload, Final):
+            final = self.payload
+            run_id = h(
+                "run", self.experiment, final.manifest, final.market_digest, final.actions_digest
+            )
+            if final.run_id != run_id or self.cause != h("final", run_id, final.evidence):
+                raise ValueError("Final identity mismatch")
         if isinstance(self.payload, Order) and not (self.intent and self.instrument):
             raise ValueError("Order requires instrument and intent")
         if isinstance(self.payload, Fill) and not (self.instrument and self.order and self.trade):

@@ -16,6 +16,7 @@ import pytest
 from trading.data.storage import FrozenFeed, publish_dataset
 from trading.data.synthetic import generate_session
 from trading.simulation.acceptance import _export_case, movement_dataset
+from trading.simulation.events import canonical, parse_line
 from trading.simulation.provenance import Source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +60,7 @@ def tamper(folder, store, sql, reason, check):
         ("fee-b", 0, "23.95"),
     ],
 )
-def test_acceptance_scripts(tmp_path, feed, case, gross, fees):
+def test_acceptance_scripts(tmp_path, feed, case, gross, fees, base_export):
     if case == "movement":
         feed = FrozenFeed(publish_dataset(tmp_path / "input", movement_dataset()))
     folder = tmp_path / case
@@ -69,6 +70,16 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees):
         CHECK(path, GOLD[case], feed.digest, SOURCE.head)
 
     check()
+    base, _ = base_export
+    baseline = parse_line((base / "economic.jsonl").read_bytes().splitlines(True)[-1])
+    final = parse_line((folder / "economic.jsonl").read_bytes().splitlines(True)[-1])
+    assert final.payload.manifest == report["manifest"] == feed.digest
+    assert (final.event_id == baseline.event_id) == (case == "restart")
+    assert (report["run_id"] == baseline.payload.run_id) == (case == "restart")
+    assert (report["actions_digest"] != baseline.payload.actions_digest) == (case == "rms")
+    if case in ("movement", "rms", "restart"):
+        assert final.experiment == baseline.experiment
+        assert (final.payload.manifest != baseline.payload.manifest) == (case == "movement")
     assert report["result"] == "COMPLETE" and report["open"] == {}
     assert report["trades"] == 4 and report["balance"]["realized"] == gross
     assert report["balance"]["fees"] == Decimal(fees)
@@ -87,6 +98,18 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees):
         )
     if case == "rms":
         assert {"EXTERNAL", "RMS_ACTION"} <= set(report["incidents"])
+        # Even with the original RMS file hashes, changing the directory
+        # and unsealed label cannot turn an intervention into a base run.
+        relabelled = shutil.copytree(folder, tmp_path / "base")
+        metadata = relabelled / "audit.json"
+        audit = json.loads(metadata.read_bytes())
+        audit["script"] = "base"
+        metadata.write_bytes(canonical(audit))
+        with pytest.raises(ValueError, match="sealed actions_digest"):
+            check(relabelled)
+        tamper(
+            folder, "venue", "UPDATE interventions SET survivor='other'", "scripted actions", check
+        )
         tamper(
             folder, "venue", "UPDATE interventions SET quantity=-quantity", "interventions", check
         )
@@ -175,3 +198,12 @@ def test_checker_fee_schedule():
     }
     assert CHECKER["order_fees"](turnovers, False) == Fraction("23.96")
     assert CHECKER["order_fees"](turnovers, True) == Fraction("23.95")
+
+
+@pytest.mark.parametrize("field", ["manifest", "market_digest", "actions_digest", "run_id"])
+def test_final_identity_tamper(base_export, field):
+    base, _ = base_export
+    event = json.loads((base / "economic.jsonl").read_bytes().splitlines()[-1])
+    event["payload"][field] = "0" * 64
+    with pytest.raises(ValueError, match="Final identity"):
+        parse_line(canonical(event))

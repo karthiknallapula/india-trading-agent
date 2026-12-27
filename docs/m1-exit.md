@@ -187,3 +187,18 @@ Run `uv run --locked pytest -q tests/test_protection.py tests/test_accounting.py
 for the thin-liquidity exits on both sides, partial entry and sizing checks.
 The price-only gap overrun must remain visible when a conservative allowance
 covers the total loss. Independent reproduction remains outstanding.
+
+### RC-3.19 sealed run identity
+
+Both fresh export roots should yield seven distinct run IDs across eight
+scripts. Only base and its checkpoint restart coincide. The checker rebuilds the
+identity and compares it with the sealed driver report and FINAL event.
+It also verifies the event cause, source and ID. The checker verifies each script against
+its expected venue actions even when the script label and directory agree.
+
+Run `uv run --locked pytest -q tests/test_acceptance.py tests/test_recovery.py`
+to exercise relabelled interventions, modified venue instructions, edits
+to each sealed identity field and interrupted passes. Check that the earlier
+economic records and recovery streams remain identical to RC-3.18 on the
+same inputs. Only FINAL and the report should acquire new identity data.
+The hashes support consistency checks. They do not authenticate a producer.

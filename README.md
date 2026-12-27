@@ -1347,6 +1347,29 @@ script still records a triggered, unfilled stop and the RMS script retains
 the external intervention. Neither event should be counted as a normal
 protective fill.
 
+### RC-3.19 sealed run identity (AUD-26)
+
+Use `run_id` to group executions of the same economic inputs. The experiment
+identifies a configuration shared by several datasets. At sealing, the report
+and FINAL payload both record the frozen dataset manifest digest, the market
+digest (including session and bands), the action digest and the run ID. The
+run ID combines those three digests with the experiment. FINAL also binds
+the exact report digest, so incomplete and completed outcomes can be told
+apart. All records before FINAL keep their original IDs.
+
+The action digest covers venue interventions in recorded order, including
+instrument, notice time, price and any surviving child. A restart is not an
+economic intervention. Base and restart therefore reproduce the same run ID
+and FINAL ID. Movement changes the manifest. RMS changes the action digest.
+The checker independently derives the scripted intervention from the session
+open and checks the venue rows as well as the sealed fields.
+
+The manifest identifies exact input artifacts. Repacking a dataset can change
+its run ID. Use the earlier logical event keys for portable prefix comparisons.
+Source revision, store pair and execution instance remain separate provenance
+checks. Use the matching reader for older FINAL records and generate fresh
+exports for this release.
+
 ### RC-3.12 residual position stress (AUD-17)
 
 The final report and FINAL event sum the stress of all remaining positions.

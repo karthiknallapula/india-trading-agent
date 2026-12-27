@@ -148,6 +148,26 @@ def verify_schedule(session):
         raise ValueError("Venue schedule mismatch")
 
 
+def run_identity(session):
+    """Bind the frozen input and ordered external instructions at sealing only."""
+    j = session.j
+    # Include zero-quantity and pending instructions. Execution outcomes are
+    # reconciled separately. A checkpoint restart is not a market action.
+    actions = tuple(
+        tuple(row)
+        for row in j.venue.db.execute(
+            "SELECT instrument,notice,price,survivor FROM interventions ORDER BY rowid"
+        )
+    )
+    actions_digest = h("actions", actions)
+    manifest = session.feed.digest
+    market_digest = h("market", session.scenario.market)
+    run_id = h("run", j.stores.experiment, manifest, market_digest, actions_digest)
+    return dict(
+        manifest=manifest, market_digest=market_digest, actions_digest=actions_digest, run_id=run_id
+    )
+
+
 def finalize(session, *, interrupted=False):
     j = session.j
     busy, sealed, attempted = j.db.execute("SELECT busy,final,attempted FROM driver").fetchone()
@@ -214,7 +234,9 @@ def finalize(session, *, interrupted=False):
         result = "QUALIFIED_EXIT_DATA"
     if issues or exposure:
         result = "INCOMPLETE_CRITICAL"
+    identity = run_identity(session)
     report = dict(
+        **identity,
         case=session.scenario.case,
         result=result,
         open=exposure,
@@ -237,19 +259,21 @@ def finalize(session, *, interrupted=False):
     if missed:
         report["missed_exits"] = [slot.model_dump() for slot in missed]
     encoded = canonical(report)
+    evidence = (sha256(encoded).hexdigest(),)
     with j.write():
         j.stores.append(
             j.now,
             Final(
                 kind="FINAL",
+                **identity,
                 result=result,
                 controls=controls,
                 missed_exits=missed,
                 unresolved=sum(map(abs, exposure.values())),
-                evidence=(sha256(encoded).hexdigest(),),
+                evidence=evidence,
                 stress=stress,
             ),
-            h("final", j.stores.experiment),
+            h("final", identity["run_id"], evidence),
             phase=5,
         )
         j.db.execute("UPDATE driver SET busy=0,final=1,report=?", (encoded,))
