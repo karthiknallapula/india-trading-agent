@@ -217,3 +217,19 @@ to cover the ₹60 mark-based versus ₹40 opening-based short loss, a simultane
 outage and missed exit, a configured RMS fee after reconciliation and a
 coordinated edit to the reported stress values. Preserve the unpriced result
 for stale inputs. Independent review remains pending.
+
+### RC-3.22 acceptance evidence
+
+Use the same two-root command with `--references DIR` for an externally
+retained reference set (see README). Check the digest before relying on it.
+For the eight scripts the report now includes a digest of the session bars.
+Only report bytes, FINAL and dependent engine references should change.
+Compare the pre-FINAL streams, recovery, venue and session references with
+the previous run. An interrupted report also binds the frozen session inputs.
+Its digest does not imply that later bars were traded.
+
+The negative control in `test_impossible_fill_even_with_refreshed_references`
+injects a covering buy one tick above the high while still inside its limit.
+Even after recalculating the output hashes and execution references, the
+checker must reject it with `fill outside bar`. Keep this separate from
+producer authentication and independent execution.

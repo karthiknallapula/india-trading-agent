@@ -17,6 +17,7 @@ from trading.research.identity import logical_payload
 from .events import canonical
 from .provenance import capture
 from .replay import Session, paired
+from .report import session_bars
 
 CASES = ("base", "lock", "outage", "movement", "restart", "delay", "rms", "fee-b")
 
@@ -65,7 +66,7 @@ def _export_case(folder, feed, source, commit):
             run.play(until=run.session.open_at + timedelta(seconds=362))
             run.j.intervene("syn:ALPHA", Decimal(101))
         report = run.play()
-        artifacts = {"report.json": canonical(report)}
+        artifacts = {"report.json": canonical(report), "bars.json": session_bars(run)}
         for stream in ("economic", "recovery"):
             artifacts[stream + ".jsonl"] = b"".join(run.j.stores.lines(stream))
         hashes = {}

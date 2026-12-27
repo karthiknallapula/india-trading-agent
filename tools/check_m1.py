@@ -3,7 +3,7 @@
 import argparse
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timedelta
 from fractions import Fraction
@@ -82,13 +82,17 @@ def store_reference(db):
     return h.hexdigest()
 
 
+def charge(value, buy, schedule_b):
+    if not value:
+        return Fraction(0)
+    brokerage = min(20, max(5, value / 1000))
+    taxable = brokerage + value * Fraction(317 if schedule_b else 327, 10_000_000)
+    return taxable * Fraction(118, 100) + value * Fraction(3 if buy else 25, 100000)
+
+
 def order_fees(turnovers, schedule_b):
     """Synthetic A/B schedules. Accumulate per order and round once at day end."""
-    total = Fraction(0)
-    for (_, buy), value in turnovers.items():
-        brokerage = min(20, max(5, value / 1000))
-        taxable = brokerage + value * Fraction(317 if schedule_b else 327, 10_000_000)
-        total += taxable * Fraction(118, 100) + value * Fraction(3 if buy else 25, 100000)
+    total = sum(charge(value, buy, schedule_b) for (_, buy), value in turnovers.items())
     return Fraction(int(total * 100 + Fraction(1, 2)), 100)
 
 
@@ -208,11 +212,221 @@ def check_qualifiers(db, report, final, external):
     check(report["result"] == result, "qualification result")
 
 
-def audit_case(folder, expected, manifest, commit):
+def check_bars(folder, audit, report, events):
+    """Rebuild the paired one-minute grid from the pinned session, not venue slots."""
+    path = folder / "bars.json"
+    check(
+        path.is_file()
+        and digest(path) == audit["hashes"].get("bars.json") == report.get("bars_digest"),
+        "sealed bars",
+    )
+    market = dict(json.loads(audit["session_payload"])[2][1][2][1])
+    session = dict(market["session"][1])
+    start = datetime.fromisoformat(session["open_at"][1])
+    close = datetime.fromisoformat(session["close_at"][1])
+    bands = [dict(b[1]) for b in market["bands"][1]]
+    symbols = {b["instrument"] for b in bands}
+    minute = timedelta(minutes=1)
+    expected = {(s, start + i * minute) for s in symbols for i in range((close - start) // minute)}
+    bars = {}
+    tick_sizes = {b["instrument"]: Fraction(b["tick"][1]) for b in bands}
+    for row in json.loads(path.read_bytes()):
+        key = row["instrument"], datetime.fromisoformat(row["start"])
+        check(
+            key in expected
+            and key not in bars
+            and row["complete"]
+            and not row["quality"]
+            and row["volume"] > 0
+            and datetime.fromisoformat(row["end"]) == key[1] + minute,
+            "bar grid",
+        )
+        lo, op, cl, hi = (Fraction(row[k]) for k in ("low", "open", "close", "high"))
+        check(0 < lo <= min(op, cl) <= max(op, cl) <= hi, "bar range")
+        check(all(v % tick_sizes[key[0]] == 0 for v in (lo, op, cl, hi)), "off-tick bar")
+        bars[key] = row
+    check(bars.keys() == expected, "bar coverage")
+    slots = set()
+    marked = set()
+    qualified = set()
+    for e in events:
+        p = e["payload"]
+        s = e["instrument"]
+        if e["kind"] == "SLOT":
+            t = datetime.fromisoformat(p["start"])
+            key = s, t
+            check(key in bars and key not in slots, "slot key")
+            slots.add(key)
+            row = bars[key]
+            check(p["revision"] == row["revision"] and p["cutoff"] == row["available"], "slot bar")
+            band = active_band(bands, s, t)
+            if not band:
+                qualified.add((s, stamp(p["start"])))
+            check(p["quality"] == ("VALID" if band else "UNRESOLVED_BAND"), "slot quality")
+        elif e["kind"] == "MARK":
+            t = datetime.fromisoformat(e["at"]) - minute - timedelta(seconds=2)
+            key = s, t
+            check(
+                key in slots
+                and key not in marked
+                and p["fresh"]
+                and Fraction(p["price"]) == Fraction(bars[key]["close"]),
+                "mark differs from close",
+            )
+            marked.add(key)
+        elif e["kind"] == "FILL":
+            price = Fraction(p["price"])
+            if e["intent"] is None:
+                check(folder.name == "rms" and s == "syn:ALPHA" and price == 101, "RMS price")
+                continue
+            t = datetime.fromisoformat(e["effective_at"]) - minute
+            check((s, t) in bars, "fill slot")
+            row = bars[s, t]
+            check(Fraction(row["low"]) <= price <= Fraction(row["high"]), "fill outside bar")
+            band = active_band(bands, s, t)
+            check(
+                band
+                and Fraction(band["lower"][1]) <= price <= Fraction(band["upper"][1])
+                and not price % Fraction(band["tick"][1]),
+                "fill band or tick",
+            )
+            check(e["evaluated_at"] == row["available"], "fill evaluation")
+    check(slots == marked == expected, "mark or slot coverage")
+    return qualified, bars
+
+
+def active_band(bands, symbol, t):
+    active = [
+        b
+        for b in bands
+        if b["instrument"] == symbol
+        and datetime.fromisoformat(b["effective"][1]) <= t < datetime.fromisoformat(b["until"][1])
+        and datetime.fromisoformat(b["published"][1]) <= t
+    ]
+    check(len(active) <= 1, "ambiguous band")
+    return active[0] if active else None
+
+
+def fifo_fill(lots, trade, q, price):
+    """Apply one signed fill. Return exact realized P&L and signed lot changes."""
+    realized = Fraction(0)
+    changes = []
+    while lots and lots[0][1] * q < 0:
+        old, n, cost = lots[0]
+        used = min(abs(n), abs(q)) * (1 if n > 0 else -1)
+        realized += used * (price - cost)
+        changes.append([old, -used])
+        q += used
+        if used == n:
+            lots.popleft()
+        else:
+            lots[0] = (old, n - used, cost)
+    if q:
+        lots.append((trade, q, price))
+        changes.append([trade, q])
+    return realized, changes
+
+
+def check_book(events, report, db, audit, schedule_b, bars):
+    """Paired scripts have one episode per symbol and at most four one-share lots."""
+    books = defaultdict(deque)
+    postings = {}
+    gross = Counter()
+    costs = Counter()
+    entry_costs = Counter()
+    entries = Counter()
+    first = {}
+    turnover = Counter()
+    for e in events:
+        p = e["payload"]
+        s = e["instrument"]
+        trade = e["trade"]
+        if e["kind"] == "POSTING" and trade:
+            check(trade in postings, "unmatched posting")
+            realized, changes, fee = postings.pop(trade)
+            check(changes == p["lots"] and realized == Fraction(p["realized"]), "FIFO posting")
+            check(fee == sum(Fraction(v) for _, v in p["costs"]), "order charges")
+        if e["kind"] != "FILL":
+            continue
+        q = p["quantity"]
+        price = Fraction(p["price"])
+        order = e["order"], q > 0
+        before = turnover[order]
+        turnover[order] += abs(q) * price
+        fee = charge(turnover[order], q > 0, schedule_b) - charge(before, q > 0, schedule_b)
+        costs[s] += fee
+        if not books[s] or books[s][0][1] * q > 0:
+            check(books[s] or s not in first, "multiple paired episodes")
+            first.setdefault(s, trade)
+            entries[s] += q
+            entry_costs[s] += fee
+        realized, changes = fifo_fill(books[s], trade, q, price)
+        gross[s] += realized
+        postings[trade] = realized, changes, fee
+    check(
+        not postings and sum(gross.values()) == Fraction(report["balance"]["realized"]),
+        "FIFO realized",
+    )
+    stored = defaultdict(list)
+    for s, trade, q, price in db.execute(
+        "SELECT instrument,trade,quantity,price FROM fifo ORDER BY seq"
+    ):
+        stored[s].append((trade, q, Fraction(price)))
+    check(stored == {s: list(lots) for s, lots in books.items() if lots}, "FIFO inventory")
+    _, _, market, policy, limits = json.loads(audit["session_payload"])[2][1]
+    limits = dict(limits[1])
+    bands = [dict(b[1]) for b in dict(market[1])["bands"][1]]
+    policy = dict(policy[1])
+    episodes = {r["symbol"]: r for r in report["episodes"]}
+    check(
+        len(episodes) == len(report["episodes"]) and episodes.keys() == first.keys(),
+        "episode coverage",
+    )
+    for s, r in episodes.items():
+        n = abs(entries[s])
+        band = next(b for b in bands if b["instrument"] == s)
+        tick = Fraction(band["tick"][1])
+        check(0 < n <= 4 and band["lot"] == 1, "paired sizing")
+        # Both paired signals use the first complete ATR window. Compute true
+        # ranges from input candles, independently of the order and hold rows.
+        window = limits["atr_period"]
+        rows = [bars[key] for key in sorted(bars) if key[0] == s][:window]
+        previous = Fraction(band["previous"][1])
+        ranges = []
+        for i, row in enumerate(rows):
+            high, low = Fraction(row["high"]), Fraction(row["low"])
+            ranges.append(max(high, previous) - min(low, previous) if i else high - low)
+            previous = Fraction(row["close"])
+        distance = sum(ranges) * Fraction(limits["multiplier"][1]) / window
+        stop_ticks = -(-distance // tick) + limits["cushion_ticks"]
+        # Six REDUCE attempts alone exceed the lot count, so charge each lot separately.
+        risk = n * tick * (stop_ticks + policy["gap_ticks"] * policy["horizon"])
+        allowance = n * charge(Fraction(band["upper"][1]), entries[s] < 0, schedule_b)
+        budget = risk + entry_costs[s] + allowance
+        net = gross[s] - costs[s]
+        check(r["id"] == first[s] and r["closed"] == int(not books[s]), "episode state")
+        check(
+            Fraction(r["price_budget"]) == risk and Fraction(r["budget"]) == budget,
+            "episode budget",
+        )
+        check(
+            Fraction(r["net"]) == net
+            and Fraction(r["gross_realized"]) == gross[s]
+            and Fraction(r["overrun"]) == max(0, -net - budget)
+            and Fraction(r["price_overrun"]) == max(0, -gross[s] - risk),
+            "episode result",
+        )
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GOLDEN = ROOT / "tests/golden"
+
+
+def audit_case(folder, expected, manifest, commit, references=GOLDEN):
     audit = json.loads((folder / "audit.json").read_bytes())
     check(audit["commit"] == commit and not audit["source"]["dirty"], "source")
     check(audit["manifest"] == manifest, "manifest")
-    reference = Path(__file__).resolve().parents[1] / "tests/golden/stores.json"
+    reference = references / "stores.json"
     pinned = json.loads(reference.read_bytes())[folder.name]
     check(session_reference(audit, manifest, commit) == pinned["session"], "session parameters")
     expected_binding = store_binding(audit["session_payload"])
@@ -232,10 +446,12 @@ def audit_case(folder, expected, manifest, commit):
     check([audit["hashes"][k] for k in files[: len(expected)]] == expected, "goldens")
     check(len({e["id"] for e in events}) == len(events), "duplicate event")
     check(all(e["experiment"] == audit["experiment"] for e in events), "experiment")
+    qualified, bars = check_bars(folder, audit, report, events)
     slots = {}
     evaluations = {}
     positions = Counter()
     marks = {}
+    fill_times = {}
     trades = {}
     external = {}
     turnovers = Counter()
@@ -270,6 +486,11 @@ def audit_case(folder, expected, manifest, commit):
                     datetime.fromisoformat(e["evaluated_at"]),
                 )
             else:
+                start = datetime.fromisoformat(e["effective_at"]) - timedelta(minutes=1)
+                fill_times[trade] = (
+                    start.isoformat(timespec="microseconds"),
+                    stamp(e["evaluated_at"]),
+                )
                 trades[trade] = (e["intent"], abs(q), price, p["evidence"])
         elif e["kind"] == "POSTING":
             posted += Fraction(p["cash"])
@@ -341,6 +562,7 @@ def audit_case(folder, expected, manifest, commit):
                     == report["episodes"],
                     "episodes",
                 )
+                check_book(events, report, db, audit, folder.name == "fee-b", bars)
                 for stream in ("economic", "recovery"):
                     lines = db.execute(
                         "SELECT line FROM streams WHERE stream=? ORDER BY seq", (stream,)
@@ -358,6 +580,16 @@ def audit_case(folder, expected, manifest, commit):
                     )
                 }
                 check(deliveries == trades, "deliveries")
+                check(
+                    {
+                        t: (start, at)
+                        for t, start, at in db.execute(
+                            "SELECT trade,start,evaluated FROM deliveries"
+                        )
+                    }
+                    == fill_times,
+                    "delivery slots",
+                )
                 recorded = db.execute(
                     "SELECT instrument,notice,price,survivor FROM interventions ORDER BY rowid"
                 ).fetchall()
@@ -412,6 +644,11 @@ def audit_case(folder, expected, manifest, commit):
                 )
             check(store_reference(db) == pinned[store], f"{store} execution rows")
             if store == "venue":
+                check(
+                    set(db.execute("SELECT instrument,start FROM evaluations WHERE qualified=1"))
+                    == qualified,
+                    "qualified slots",
+                )
                 check_qualifiers(db, report, final, external)
     check(len(identities) == 1, "store pair")
     return audit, report, pair
@@ -430,8 +667,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roots", nargs=2, type=Path)
     parser.add_argument("--commit", required=True)
+    parser.add_argument(
+        "--references",
+        type=Path,
+        default=GOLDEN,
+        help="Reviewer-controlled directory containing all three reference files",
+    )
     args = parser.parse_args()
-    golden = Path(__file__).resolve().parents[1] / "tests/golden"
+    golden = args.references.resolve()
+    files = ("replay.sha256", "acceptance.sha256", "stores.json")
+    if any((golden / name).resolve().is_relative_to(ROOT) for name in files):
+        print("WARNING: checkout references provide regression checks only")
+    hashes = {name: digest(golden / name) for name in files}
+    print("References SHA256", sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest())
     manifests = {}
     for name in ("input", "movement-input"):
         first, second = [manifest_digest(root, name) for root in args.roots]
@@ -450,7 +698,7 @@ def main():
         check(len(expected) == (3 if row in extra else 2), "golden fields")
         manifest = manifests["movement-input" if case == "movement" else "input"]
         (a, r, first_pair), (b, other, second_pair) = [
-            audit_case(root / case, expected, manifest, args.commit) for root in args.roots
+            audit_case(root / case, expected, manifest, args.commit, golden) for root in args.roots
         ]
         check(a["instance"] != b["instance"] and a["source"] == b["source"], "run provenance")
         check(first_pair != second_pair, "reused store pair")

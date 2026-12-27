@@ -247,3 +247,104 @@ def test_checker_reprices_residual_from_mark(base_export):
     item["from_mark"] = "40"
     with pytest.raises(ValueError, match="residual stress"):
         verify()
+
+
+def test_bars_match_parquet(base_export, tmp_path):
+    import pyarrow.parquet as pq
+
+    folder, check = base_export
+    root = publish_dataset(tmp_path / "input", generate_session())
+    assert FrozenFeed(root).digest == json.loads((folder / "audit.json").read_bytes())["manifest"]
+    rows = {
+        (r["instrument_id"], r["start_at"]): r
+        for path in root.rglob("*.parquet")
+        for r in pq.ParquetFile(path).read().to_pylist()
+        if r["session_id"] == "paired-6"
+    }
+    bars = json.loads((folder / "bars.json").read_bytes())
+    for bar in bars:
+        row = rows.pop((bar["instrument"], datetime.fromisoformat(bar["start"])))
+        for k in ("open", "high", "low", "close"):
+            assert Decimal(bar[k]) == row[k]
+        for k in ("volume", "revision"):
+            assert bar[k] == row[k]
+        for k in ("end", "available"):
+            assert datetime.fromisoformat(bar[k]) == row[k + "_at"]
+        assert bar["complete"] == row["is_complete"] and bar["quality"] == row["quality_flags"]
+    assert not rows
+    altered = shutil.copytree(folder, tmp_path / "base")
+    (altered / "bars.json").write_bytes(b"[]")
+    with pytest.raises(ValueError, match="sealed bars"):
+        check(altered)
+
+
+def test_impossible_fill_even_with_refreshed_references(monkeypatch, tmp_path, feed):
+    from trading.simulation import exchange
+
+    original = exchange.quote
+
+    def impossible(side, limit, bar, band, offset):
+        price, clamped = original(side, limit, bar, band, offset)
+        if price and side == "BUY" and bar.instrument_id == "syn:ALPHA":
+            assert bar.high + band.tick <= limit
+            price = bar.high + band.tick
+        return price, clamped
+
+    monkeypatch.setattr(exchange, "quote", impossible)
+    folder = tmp_path / "base"
+    _export_case(folder, feed, SOURCE, SOURCE.head)
+    refs = shutil.copytree(ROOT / "tests/golden", tmp_path / "references")
+    pins = json.loads((refs / "stores.json").read_bytes())
+    for store in ("venue", "engine"):
+        with closing(sqlite3.connect(folder / f"{store}.sqlite")) as db:
+            pins["base"][store] = CHECKER["store_reference"](db)
+    (refs / "stores.json").write_text(json.dumps(pins))
+    hashes = json.loads((folder / "audit.json").read_bytes())["hashes"]
+    expected = [hashes[k] for k in ("economic.jsonl", "report.json")]
+    with pytest.raises(ValueError, match="fill outside bar"):
+        CHECK(folder, expected, feed.digest, SOURCE.head, refs)
+
+
+@pytest.mark.parametrize(
+    "kind,value,reason",
+    [("MARK", "100.25", "mark differs"), ("FILL", "100.01", "fill band or tick")],
+)
+def test_price_evidence(base_export, kind, value, reason):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    event = next(e for e in events if e["kind"] == kind and e["instrument"] == "syn:ALPHA")
+    event["payload"]["price"] = value
+    audit = json.loads((folder / "audit.json").read_bytes())
+    report = json.loads((folder / "report.json").read_bytes())
+    with pytest.raises(ValueError, match=reason):
+        CHECKER["check_bars"](folder, audit, report, events)
+
+
+def test_checker_rejects_lifo_and_underbudget(base_export):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    report = json.loads((folder / "report.json").read_bytes())
+    audit = json.loads((folder / "audit.json").read_bytes())
+    _, bars = CHECKER["check_bars"](folder, audit, report, events)
+    with closing(sqlite3.connect(folder / "engine.sqlite")) as db:
+        report["episodes"][0]["budget"] = "0"
+        with pytest.raises(ValueError, match="episode budget"):
+            CHECKER["check_book"](events, report, db, audit, False, bars)
+
+        # Split the entry into two orders at different prices, close only the first lot.
+        def pair(trade, q, price, lots, gain):
+            fee = CHECKER["charge"](Fraction(abs(q) * price), q > 0, False)
+            ids = dict(trade=trade, order=trade, instrument="syn:ALPHA")
+            return [
+                dict(**ids, kind="FILL", payload=dict(quantity=q, price=price)),
+                dict(
+                    **ids,
+                    kind="POSTING",
+                    payload=dict(lots=lots, realized=gain, costs=[["total", fee]]),
+                ),
+            ]
+
+        history = pair("a", 1, 100, [["a", 1]], 0) + pair("b", 1, 102, [["b", 1]], 0)
+        lifo = pair("c", -1, 105, [["b", -1]], 3)
+        with pytest.raises(ValueError, match="FIFO posting"):
+            CHECKER["check_book"](history + lifo, report, db, audit, False, bars)

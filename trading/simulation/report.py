@@ -222,6 +222,31 @@ def run_identity(session):
     )
 
 
+def session_bars(session):
+    """Portable projection of the frozen input, independent of venue evaluations."""
+    return canonical(
+        [
+            dict(
+                instrument=c.instrument_id,
+                start=c.start_at,
+                end=c.end_at,
+                available=c.available_at,
+                revision=c.revision,
+                open=c.open,
+                high=c.high,
+                low=c.low,
+                close=c.close,
+                volume=c.volume,
+                complete=c.is_complete,
+                quality=c.quality_flags,
+            )
+            for c in sorted(
+                session.candles, key=lambda c: (c.start_at, c.instrument_id, c.revision)
+            )
+        ]
+    )
+
+
 def finalize(session, *, interrupted=False):
     j = session.j
     busy, sealed, attempted = j.db.execute("SELECT busy,final,attempted FROM driver").fetchone()
@@ -295,6 +320,7 @@ def finalize(session, *, interrupted=False):
     identity = run_identity(session)
     report = dict(
         **identity,
+        bars_digest=sha256(session_bars(session)).hexdigest(),
         case=session.scenario.case,
         result=result,
         open=exposure,

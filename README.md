@@ -1624,3 +1624,27 @@ These numbers describe two synthetic instruments. No latency threshold or
 full-market capacity follows from them. Before M3, measure larger universes
 and check revision-aware incremental results against reference recomputation.
 CI verifies the workload and calculations with one pass and no speed threshold.
+
+### RC-3.22 economic verification (AUD-29)
+
+Each synthetic acceptance case exports a UTF-8 `bars.json` array of session
+candles. The audit hashes and the sealed report's `bars_digest` cover the exact
+bytes. FINAL binds the report. Use fresh exports with this checker and retain
+older exports with their matching reader.
+
+The standard-library checker reconstructs the paired session grid, compares
+fresh marks with closes, and checks each strategy fill against its minute,
+range, band and tick. RMS uses the scripted price. It rebuilds FIFO postings,
+open lots, realized P&L, episode price risk and fee allowances. These rules
+assume the eight synthetic scripts, including their opening ATR window,
+one-share lots and one episode per symbol. They do not validate arbitrary
+market feeds or establish whether a broker would have filled an order.
+
+For a review, retain the approved `replay.sha256`, `acceptance.sha256` and
+`stores.json` together in a reviewer-controlled directory. Pass its absolute
+path as `--references DIR` to `tools/check_m1.py` alongside both export roots
+and `--commit SHA`. Record the printed reference digest against the reviewer's
+own copy. The default checkout references trigger a warning. Copying fresh
+producer references elsewhere does not establish independence. The checker
+trusts the candle projection against those references. A separate test reads
+the base Parquet rows directly and compares all exported candle fields.
