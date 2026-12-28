@@ -168,7 +168,7 @@ def check_identity(pinned, audit, report, event):
     return actions
 
 
-def check_stress(audit, report, final, marks, inventory, sealed=None):
+def check_stress(audit, report, final, marks, inventory, sealed):
     """Reprice the acceptance book with fractions and the last in-session band."""
     for key in ("stress", "stress_basis", "stress_components"):
         check(report[key] == final[key], "sealed stress")
@@ -184,8 +184,11 @@ def check_stress(audit, report, final, marks, inventory, sealed=None):
     market = dict(json.loads(audit["session_payload"])[2][1][2][1])
     close = dict(market["session"][1])["close_at"][1]
     bands = [dict(b[1]) for b in market["bands"][1]]
-    if sealed and any(not active_band(bands, s, sealed) for s in report["open"]):
+    if any(not active_band(bands, s, sealed) for s in report["open"]):
         check(balance["stress"] is None, "unbounded live stress")
+    elif report["open"] and balance["fresh"]:
+        # No approved paired script seals with bounded residual risk.
+        raise ValueError("unsupported bounded live stress")
     components = report["stress_components"]
     check(len(components) == len(report["open"]), "stress count")
     check({c["instrument"]: c["quantity"] for c in components} == report["open"], "stress book")
@@ -284,6 +287,43 @@ def check_qualifiers(db, report, final, external, rms):
     check(report["result"] == result, "qualification result")
 
 
+def check_execution(event, order, filled, band, row, offset):
+    """Reconstruct a strategy fill from its accepted order and the pinned market."""
+    check(
+        order is not None
+        and order["intent"] == event["intent"]
+        and order["instrument"] == event["instrument"],
+        "fill without matching order",
+    )
+    terms, fill = order["payload"], event["payload"]
+    quantity = fill["quantity"]
+    check(type(quantity) is int and quantity and quantity % band["lot"] == 0, "fill quantity")
+    buy = quantity > 0
+    check(terms["side"] == ("BUY" if buy else "SELL"), "fill side")
+    check(band["trading"] is True, "fill while trading disabled")
+    check(band["buy_locked" if buy else "sell_locked"] is False, "fill on locked side")
+    key = event["order"]
+    filled[key] += abs(quantity)
+    check(
+        type(fill["cumulative"]) is int
+        and type(terms["quantity"]) is int
+        and filled[key] == fill["cumulative"] <= terms["quantity"],
+        "fill cumulative",
+    )
+    limit, price = Fraction(terms["limit"]), Fraction(fill["price"])
+    low, high, opening = (Fraction(row[k]) for k in ("low", "high", "open"))
+    delta = Fraction(band["tick"][1]) * offset
+    if buy:
+        check(price <= limit, "fill above limit")
+        check(low < limit, "buy limit only touched")
+        expected = min(high, limit, opening + delta)
+    else:
+        check(price >= limit, "fill below limit")
+        check(high > limit, "sell limit only touched")
+        expected = max(low, limit, opening - delta)
+    check(price == expected, "execution price")
+
+
 def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     """Rebuild the paired one-minute grid from the pinned session, not venue slots."""
     path = folder / "bars.json"
@@ -337,10 +377,17 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     slots = set()
     marked = set()
     qualified = set()
+    orders = {}
+    filled = Counter()
+    offset = market["offset_ticks"]
+    check(type(offset) is int and offset >= 0, "execution offset")
     for e in events:
         p = e["payload"]
         s = e["instrument"]
-        if e["kind"] == "SLOT":
+        if e["kind"] == "ORDER" and p["status"] == "ACCEPTED":
+            check(e["order"] and e["order"] not in orders, "duplicate accepted order")
+            orders[e["order"]] = e
+        elif e["kind"] == "SLOT":
             t = datetime.fromisoformat(p["start"])
             key = s, t
             check(key in expected and key not in slots, "slot key")
@@ -398,6 +445,7 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
                 and not price % Fraction(band["tick"][1]),
                 "fill band or tick",
             )
+            check_execution(e, orders.get(e["order"]), filled, band, row, offset)
             check(e["evaluated_at"] == row["available"], "fill evaluation")
     check(slots == marked == expected, "mark or slot coverage")
     return qualified, bars
@@ -667,6 +715,12 @@ def _audit_case(folder, expected, manifest, commit, references):
         check(balance["equity"] is not None and equity == Fraction(balance["equity"]), "equity")
     else:
         check(balance["equity"] is None, "unknown equity")
+    basis = "CURRENT_MARK" if fresh else "LAST_VALID_CLOSE"
+    if balance["equity"] is None:
+        basis = "NONE"
+    check(report["valuation_basis"] == final["valuation_basis"] == basis, "valuation basis")
+    status = "FINAL" if balance["finalized"] else "PROVISIONAL"
+    check(report["fee_status"] == final["fee_status"] == status, "fee status")
     check(final["result"] == report["result"], "final result")
     check(len(slots) == report["slots"], "schedule")
     identities = set()

@@ -325,6 +325,10 @@ def finalize(session, *, interrupted=False):
     if issues or exposure:
         result = "INCOMPLETE_CRITICAL"
     identity = run_identity(session)
+    valuation = "CURRENT_MARK" if b.fresh else "LAST_VALID_CLOSE"
+    if b.equity is None:
+        valuation = "NONE"
+    fees = "FINAL" if b.finalized else "PROVISIONAL"
     report = dict(
         **identity,
         bars_digest=sha256(session_bars(session)).hexdigest(),
@@ -333,6 +337,8 @@ def finalize(session, *, interrupted=False):
         open=exposure,
         stress=stress,
         trades=count,
+        valuation_basis=valuation,
+        fee_status=fees,
         balance=dict(asdict(b), stress_basis="LIVE_ORDER_RISK_WITH_FEES"),
         stress_basis="MARK_TO_ADVERSE_PRICE",
         stress_components=[item.model_dump() for item in components],
@@ -364,6 +370,8 @@ def finalize(session, *, interrupted=False):
                 kind="FINAL",
                 **identity,
                 result=result,
+                valuation_basis=valuation,
+                fee_status=fees,
                 qualifiers=qualifiers,
                 external_actions=actions,
                 stress_basis=report["stress_basis"],

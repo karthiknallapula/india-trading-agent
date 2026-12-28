@@ -6,9 +6,11 @@ import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from trading.simulation.provenance import Source
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = runpy.run_path(str(ROOT / "tools/check_m1.py"))
+PARQUET = runpy.run_path(str(ROOT / "tools/check_bars.py"))
 CHECK = CHECKER["audit_case"]
 GOLD = dict(
     (name, hashes)
@@ -71,6 +74,7 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees, base_export):
         CHECK(path, GOLD[case], feed.digest, SOURCE.head)
 
     check()
+    compare_input(folder)
     base, _ = base_export
     baseline = parse_line((base / "economic.jsonl").read_bytes().splitlines(True)[-1])
     final = parse_line((folder / "economic.jsonl").read_bytes().splitlines(True)[-1])
@@ -87,6 +91,18 @@ def test_acceptance_scripts(tmp_path, feed, case, gross, fees, base_export):
     assert report["balance"]["fees"] == Decimal(fees)
     assert report["balance"]["equity"] == 10000 + gross - Decimal(fees)
     if case == "movement":
+        altered = shutil.copytree(folder, tmp_path / "altered")
+        path = altered / "bars.json"
+        bars = json.loads(path.read_bytes())
+        bars[0]["high"] = str(Decimal(bars[0]["high"]) + Decimal("0.05"))
+        path.write_bytes(canonical(bars))
+        digest = sha256(path.read_bytes()).hexdigest()
+        audit = json.loads((folder / "audit.json").read_bytes())
+        audit["hashes"]["bars.json"] = digest
+        (altered / "audit.json").write_bytes(canonical(audit))
+        (altered / "report.json").write_bytes(canonical(dict(report, bars_digest=digest)))
+        with pytest.raises(ValueError, match="bars differ from input"):
+            PARQUET["compare"](altered, *PARQUET["read_rows"](tmp_path / "input"))
         assert {e["symbol"]: Decimal(e["gross_realized"]) for e in report["episodes"]} == {
             "syn:ALPHA": 4 * (100 - 101),
             "syn:BETA": 4 * (152 - 150),
@@ -238,7 +254,12 @@ def test_checker_reprices_residual_from_mark(base_export):
     def verify():
         # Both sealed copies agree. Only independent repricing catches the edit.
         CHECKER["check_stress"](
-            audit, report, report.copy(), {"syn:ALPHA": 95}, {"syn:ALPHA": -400}
+            audit,
+            report,
+            report.copy(),
+            {"syn:ALPHA": 95},
+            {"syn:ALPHA": -400},
+            datetime.fromisoformat("2026-01-06T04:10:03Z"),
         )
 
     verify()
@@ -250,29 +271,18 @@ def test_checker_reprices_residual_from_mark(base_export):
         verify()
 
 
-def test_bars_match_parquet(base_export, tmp_path):
-    import pyarrow.parquet as pq
+def compare_input(folder):
+    factory = {"movement": movement_dataset, "exit-data": exit_dataset}.get(
+        folder.name, generate_session
+    )
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        root = publish_dataset(Path(tmp), factory())
+        PARQUET["compare"](folder, *PARQUET["read_rows"](root))
 
+
+def test_bars_match_parquet(base_export, tmp_path):
     folder, check = base_export
-    root = publish_dataset(tmp_path / "input", generate_session())
-    assert FrozenFeed(root).digest == json.loads((folder / "audit.json").read_bytes())["manifest"]
-    rows = {
-        (r["instrument_id"], r["start_at"]): r
-        for path in root.rglob("*.parquet")
-        for r in pq.ParquetFile(path).read().to_pylist()
-        if r["session_id"] == "paired-6"
-    }
-    bars = json.loads((folder / "bars.json").read_bytes())
-    for bar in bars:
-        row = rows.pop((bar["instrument"], datetime.fromisoformat(bar["start"])))
-        for k in ("open", "high", "low", "close"):
-            assert Decimal(bar[k]) == row[k]
-        for k in ("volume", "revision"):
-            assert bar[k] == row[k]
-        for k in ("end", "available"):
-            assert datetime.fromisoformat(bar[k]) == row[k + "_at"]
-        assert bar["complete"] == row["is_complete"] and bar["quality"] == row["quality_flags"]
-    assert not rows
+    compare_input(folder)
     altered = shutil.copytree(folder, tmp_path / "base")
     (altered / "bars.json").write_bytes(b"[]")
     with pytest.raises(ValueError, match="sealed bars"):
@@ -294,15 +304,42 @@ def test_impossible_fill_even_with_refreshed_references(monkeypatch, tmp_path, f
     monkeypatch.setattr(exchange, "quote", impossible)
     folder = tmp_path / "base"
     _export_case(folder, feed, SOURCE, SOURCE.head)
+    reject_resealed(folder, feed, "fill outside bar")
+
+
+def test_locked_cover_with_refreshed_references(monkeypatch, tmp_path, feed):
+    from trading.simulation import exchange, guarded
+
+    quote, exit_price = exchange.quote, guarded.exit_price
+
+    def unlocked(band):
+        return band.model_copy(update={"buy_locked": False}) if band else None
+
+    monkeypatch.setattr(
+        guarded, "exit_price", lambda band, *args: exit_price(unlocked(band), *args)
+    )
+    monkeypatch.setattr(
+        exchange,
+        "quote",
+        lambda side, limit, bar, band, offset: quote(side, limit, bar, unlocked(band), offset),
+    )
+    folder = tmp_path / "lock"
+    report = _export_case(folder, feed, SOURCE, SOURCE.head)
+    assert report["result"] == "COMPLETE" and not report["open"]
+    reject_resealed(folder, feed, "fill on locked side")
+
+
+def reject_resealed(folder, feed, reason):
+    tmp_path = folder.parent
     refs = shutil.copytree(ROOT / "tests/golden", tmp_path / "references")
     pins = json.loads((refs / "stores.json").read_bytes())
     for store in ("venue", "engine"):
         with closing(sqlite3.connect(folder / f"{store}.sqlite")) as db:
-            pins["base"][store] = CHECKER["store_reference"](db)
+            pins[folder.name][store] = CHECKER["store_reference"](db)
     (refs / "stores.json").write_text(json.dumps(pins))
     hashes = json.loads((folder / "audit.json").read_bytes())["hashes"]
     expected = [hashes[k] for k in ("economic.jsonl", "report.json")]
-    with pytest.raises(ValueError, match="fill outside bar"):
+    with pytest.raises(ValueError, match=reason):
         CHECK(folder, expected, feed.digest, SOURCE.head, refs)
 
 
@@ -357,6 +394,7 @@ def test_qualified_exports(tmp_path, feed, case):
         feed = FrozenFeed(publish_dataset(tmp_path / "exit-input", exit_dataset()))
     folder = tmp_path / case
     _export_case(folder, feed, SOURCE, SOURCE.head)
+    compare_input(folder)
     audit, report, _ = CHECK(folder, GOLD[case], feed.digest, SOURCE.head)
     final = parse_line((folder / "economic.jsonl").read_bytes().splitlines(True)[-1]).payload
     assert final.result == report["result"]
@@ -395,9 +433,19 @@ def test_qualified_exports(tmp_path, feed, case):
         assert final.result == "INCOMPLETE_CRITICAL"
         assert final.stress is None and final.stress_components[0].mark is None
         assert report["balance"]["fresh"] is False and not report["balance"]["finalized"]
+        assert report["valuation_basis"] == final.valuation_basis == "LAST_VALID_CLOSE"
+        assert report["fee_status"] == final.fee_status == "PROVISIONAL"
+        sealed = json.loads((folder / "economic.jsonl").read_bytes().splitlines()[-1])["at"]
         report["stress_components"][0]["from_mark"] = "0"
         with pytest.raises(ValueError, match="unknown stress"):
-            CHECKER["check_stress"](audit, report, report.copy(), {}, {"syn:ALPHA": -400})
+            CHECKER["check_stress"](
+                audit,
+                report,
+                report.copy(),
+                {},
+                {"syn:ALPHA": -400},
+                datetime.fromisoformat(sealed),
+            )
 
 
 def test_unknown_case_and_unbound_shock(tmp_path, base_export):
@@ -415,3 +463,118 @@ def test_unknown_case_and_unbound_shock(tmp_path, base_export):
     path.write_text(json.dumps(audit))
     with pytest.raises(ValueError, match="invalid case base"):
         check(altered)
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("sell_locked", True, "locked side"),
+        ("buy_locked", True, "locked side"),
+        ("trading", False, "trading disabled"),
+        ("limit", "100.05", "below limit"),
+        ("side", "BUY", "fill side"),
+        ("quantity", 3, "fill cumulative"),
+        ("cumulative", 3, "fill cumulative"),
+        ("price", "100.05", "execution price"),
+        ("intent", None, "without matching order"),
+    ],
+)
+def test_execution_constraints(base_export, field, value, reason):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    audit = json.loads((folder / "audit.json").read_bytes())
+    report = json.loads((folder / "report.json").read_bytes())
+    fill = next(e for e in events if e["kind"] == "FILL")
+    order = next(e for e in events if e["kind"] == "ORDER" and e["order"] == fill["order"])
+    if field in ("buy_locked", "sell_locked", "trading"):
+        payload = json.loads(audit["session_payload"])
+        for band in dict(payload[2][1][2][1])["bands"][1]:
+            for pair in band[1]:
+                if pair[0] == field:
+                    pair[1] = value
+        audit["session_payload"] = json.dumps(payload)
+    elif field in ("price", "cumulative"):
+        fill["payload"][field] = value
+    elif field == "intent":
+        order[field] = value
+    else:
+        order["payload"][field] = value
+    with pytest.raises(ValueError, match=reason):
+        CHECKER["check_bars"](folder, audit, report, events)
+
+
+@pytest.mark.parametrize("case", ["lock", "outage"])
+def test_residual_at_seal(tmp_path, feed, case):
+    folder = tmp_path / case
+    _export_case(folder, feed, SOURCE, SOURCE.head)
+    compare_input(folder)
+    lines = (ROOT / "tests/golden/replay.sha256").read_text().splitlines()
+    expected = next(line.split()[1:] for line in lines if line.split()[0] == case)
+    audit, report, _ = CHECK(folder, expected, feed.digest, SOURCE.head)
+    event = json.loads((folder / "economic.jsonl").read_bytes().splitlines()[-1])
+    final = event["payload"]
+    assert report["valuation_basis"] == final["valuation_basis"] == "CURRENT_MARK"
+    assert report["fee_status"] == final["fee_status"] == "FINAL"
+    if case == "lock":
+        sealed = datetime.fromisoformat(event["at"])
+        report["balance"]["stress"] = "1"
+        for at, reason in [
+            (sealed, "unbounded live stress"),
+            (sealed - timedelta(seconds=4), "unsupported bounded live stress"),
+        ]:
+            with pytest.raises(ValueError, match=reason):
+                CHECKER["check_stress"](
+                    audit, report, final, {"syn:ALPHA": 100}, {"syn:ALPHA": -400}, at
+                )
+
+
+def test_band_gap_precedes_missing_candle(tmp_path):
+    data = exit_dataset()
+    start = data.sessions[-1].open_at + timedelta(minutes=10)
+    data = replace(
+        data,
+        candles=tuple(
+            c for c in data.candles if (c.instrument_id, c.start_at) != ("syn:ALPHA", start)
+        ),
+    )
+    feed = FrozenFeed(publish_dataset(tmp_path / "input", data))
+    folder = tmp_path / "exit-data"
+    _export_case(folder, feed, SOURCE, SOURCE.head)
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    final = events[-1]["payload"]
+    (slot,) = final["unresolved_bands"]
+    assert slot["instrument"] == "syn:ALPHA" and datetime.fromisoformat(slot["start"]) == start
+    assert [m["instrument"] for m in final["missed_exits"]] == ["syn:BETA"]
+    CHECKER["check_bars"](
+        folder,
+        json.loads((folder / "audit.json").read_bytes()),
+        json.loads((folder / "report.json").read_bytes()),
+        events,
+        missing_slots=(("syn:ALPHA", 10), ("syn:BETA", 15)),
+    )
+
+
+def test_buy_execution_partial_and_limit():
+    from collections import Counter
+
+    order = dict(instrument="X", intent="i", payload=dict(side="BUY", quantity=4, limit="101"))
+    fill = dict(
+        instrument="X", intent="i", order="o", payload=dict(quantity=2, cumulative=2, price="100.1")
+    )
+    band = dict(lot=1, trading=True, buy_locked=False, tick=["decimal", "0.05"])
+    row = dict(low="99", open="100", high="102")
+    filled = Counter()
+    check = CHECKER["check_execution"]
+    check(fill, order, filled, band, row, 2)
+    fill["payload"]["cumulative"] = 4
+    check(fill, order, filled, band, row, 2)
+    fill["payload"]["cumulative"] = 6
+    with pytest.raises(ValueError, match="fill cumulative"):
+        check(fill, order, filled, band, row, 2)
+    fill["payload"]["cumulative"] = 2
+    order["payload"]["limit"] = "100"
+    with pytest.raises(ValueError, match="fill above limit"):
+        check(fill, order, Counter(), band, row, 2)
+    fill["payload"]["price"] = "100"
+    with pytest.raises(ValueError, match="only touched"):
+        check(fill, order, Counter(), band, dict(row, low="100"), 2)

@@ -196,6 +196,8 @@ QUALIFIERS = ("QUALIFIED_RMS", "QUALIFIED_UNRESOLVED_BAND", "QUALIFIED_EXIT_DATA
 
 
 class Final(Model):
+    valuation_basis: Literal["CURRENT_MARK", "LAST_VALID_CLOSE", "NONE"]
+    fee_status: Literal["FINAL", "PROVISIONAL"]
     kind: Literal["FINAL"]
     manifest: Sha256
     market_digest: Sha256

@@ -1647,9 +1647,11 @@ For a review, retain the approved `replay.sha256`, `acceptance.sha256` and
 path as `--references DIR` to `tools/check_m1.py` alongside both export roots
 and `--commit SHA`. Record the printed reference digest against the reviewer's
 own copy. The default checkout references trigger a warning. Copying fresh
-producer references elsewhere does not establish independence. The checker
-trusts the candle projection against those references. A separate test reads
-the base Parquet rows directly and compares all exported candle fields.
+producer references elsewhere does not establish independence. After checking both exports, run
+`uv run --locked python tools/check_bars.py runs/exit-a runs/exit-b` with
+the same two roots. This separate PyArrow step compares all eleven exported
+candle sets with the corresponding manifest-bound Parquet rows. Linux CI
+requires both checks.
 
 ### RC-3.23 slot evidence and checker coverage (AUD-30 and AUD-31)
 
@@ -1669,3 +1671,19 @@ the exported stress fraction against the venue profile and builds slot keys
 from the session segments. The reference set specifies planned interventions,
 market variants and deliberately missing bars. Only the paired acceptance
 model is covered. A new script needs reviewed inputs and references.
+
+### RC-3.26 paired acceptance checks
+
+For each strategy fill the checker requires a preceding accepted order for
+the same instrument and intent. It checks the trading flag, directional
+circuit lock, lot, side, running quantity and limit. An exact touch alone
+cannot fill. The checker recalculates the price from the open, adverse tick
+offset, bar range and limit. External RMS actions retain their separate
+price and charge checks.
+
+Use fresh exports and matching references. Both report.json and FINAL now
+carry `valuation_basis` (CURRENT_MARK, LAST_VALID_CLOSE or NONE) and
+`fee_status` (FINAL or PROVISIONAL). Keep stale and provisional outcomes
+separate from finalized performance. For a slot with both a missing band
+and a missing candle, UNRESOLVED_BAND takes precedence. Count M2 data gaps
+against the expected candle grid independently of exit qualifiers.

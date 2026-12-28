@@ -84,6 +84,7 @@ jobs:
           uv run --locked python -m trading.simulation.acceptance --root "$RUNNER_TEMP/replay-a"
           uv run --locked python -m trading.simulation.acceptance --root "$RUNNER_TEMP/replay-b"
           uv run --locked python tools/check_m1.py "$RUNNER_TEMP/replay-a" "$RUNNER_TEMP/replay-b" --commit "$GITHUB_SHA"
+          uv run --locked python tools/check_bars.py "$RUNNER_TEMP/replay-a" "$RUNNER_TEMP/replay-b"
           for case in base lock outage movement restart delay rms fee-b exit-data rms-charge missing-band; do
             for file in economic.jsonl recovery.jsonl report.json bars.json; do
               cmp "$RUNNER_TEMP/replay-a/$case/$file" "$RUNNER_TEMP/replay-b/$case/$file"

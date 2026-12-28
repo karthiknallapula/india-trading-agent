@@ -87,6 +87,7 @@ uv run --locked pytest -q -rs --hypothesis-show-statistics
 uv run --locked python -m trading.simulation.acceptance --root runs/exit-a
 uv run --locked python -m trading.simulation.acceptance --root runs/exit-b
 uv run --locked python tools/check_m1.py runs/exit-a runs/exit-b --commit (git rev-parse HEAD)
+uv run --locked python tools/check_bars.py runs/exit-a runs/exit-b
 ```
 
 The checker uses the standard library on trusted local exports and opens the
@@ -257,3 +258,26 @@ excluded from calculated fees.
 Compare the eight earlier scripts with RC-3.22. Only the outage report,
 its FINAL and the corresponding engine reference should have different
 sealed bytes. Its underlying fills, balances and recovery must match.
+
+### RC-3.26 acceptance evidence
+
+Use both commands above. The standard-library checker verifies strategy
+fills against accepted terms and the pinned market. The PyArrow check
+independently compares 527 candles per root against the three input sets.
+The locked-cover negative control must fail even after refreshing the
+output hashes and both store references.
+
+The lock case retains four short ALPHA shares with CURRENT_MARK and FINAL.
+The band expires at 04:10:00 UTC. At the 04:10:03 seal, live-order stress
+is unknown. Closing stress uses the last in-session band separately.
+No approved case seals with fresh, bounded residual inventory. The checker
+rejects that combination pending a verified live-risk calculation.
+Missing-band reports LAST_VALID_CLOSE and PROVISIONAL. Its numeric equity
+is unsuitable for aggregation as a finalized return.
+
+A simultaneous missing ALPHA candle and band produces one UNRESOLVED_BAND
+entry. BETA's separate missing exit remains visible. Measure candle
+coverage from the input grid even when the band takes precedence.
+Compare all eleven pre-FINAL streams, recovery, venue and session references
+with RC-3.25. The two new labels change report and FINAL bytes and engine
+references. Read earlier exports with their corresponding revision.
