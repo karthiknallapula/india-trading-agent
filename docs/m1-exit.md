@@ -281,3 +281,17 @@ coverage from the input grid even when the band takes precedence.
 Compare all eleven pre-FINAL streams, recovery, venue and session references
 with RC-3.25. The two new labels change report and FINAL bytes and engine
 references. Read earlier exports with their corresponding revision.
+
+### RC-3.27 negative controls
+
+Keep the RC-3.26 golden files unchanged. Run both export checks above.
+In the paired session the 04:09:00 UTC close plus 2 seconds of allowance,
+60 seconds of delivery time and 1 second for reconciliation gives 04:10:03.
+Moving FINAL three seconds earlier would put the missing-band mark exactly
+on the 120-second freshness boundary. Reject that edit before valuation.
+
+Run the acceptance tests with the refreshed-reference controls. Bypassing
+the stop gate must fail with `fill before trigger` even if another check
+would also reject a later episode. A two-share intervention on the four-share
+short must fail with `RMS quantity`. Check both trigger directions, delayed
+reporting, terminal events, the venue cutoff and slot participation separately.

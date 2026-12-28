@@ -191,6 +191,7 @@ def base_export(tmp_path_factory, feed):
         ("engine", "UPDATE cancel_outbox SET attempts=99", "engine execution rows"),
         ("engine", "UPDATE working_receipts SET reported='altered'", "engine execution rows"),
         ("venue", "UPDATE orders SET body='{}'", "venue execution rows"),
+        ("venue", "UPDATE orders SET cancel_at=working", "venue fill window"),
         ("venue", "UPDATE evaluations SET qualified=1-qualified", "venue execution rows"),
         ("venue", "UPDATE working_reports SET due='altered'", "venue execution rows"),
     ],
@@ -436,6 +437,8 @@ def test_qualified_exports(tmp_path, feed, case):
         assert report["valuation_basis"] == final.valuation_basis == "LAST_VALID_CLOSE"
         assert report["fee_status"] == final.fee_status == "PROVISIONAL"
         sealed = json.loads((folder / "economic.jsonl").read_bytes().splitlines()[-1])["at"]
+        with pytest.raises(ValueError, match="seal time"):
+            CHECKER["check_seal"](audit, {"kind": "FINAL", "at": "2026-01-06T04:10:00Z"})
         report["stress_components"][0]["from_mark"] = "0"
         with pytest.raises(ValueError, match="unknown stress"):
             CHECKER["check_stress"](
@@ -578,3 +581,133 @@ def test_buy_execution_partial_and_limit():
     fill["payload"]["price"] = "100"
     with pytest.raises(ValueError, match="only touched"):
         check(fill, order, Counter(), band, dict(row, low="100"), 2)
+
+
+def test_stop_bypass_with_refreshed_references(monkeypatch, tmp_path, feed):
+    from trading.simulation.exchange import Exchange
+
+    due = Exchange.due
+
+    def bypass(self, instrument=None):
+        for start, row, order in due(self, instrument):
+            if order.trigger is not None:
+                row = dict(row, trigger_end=start.isoformat())
+            yield start, row, order
+
+    monkeypatch.setattr(Exchange, "due", bypass)
+    folder = tmp_path / "lock"
+    _export_case(folder, feed, SOURCE, SOURCE.head)
+    reject_resealed(folder, feed, "fill before trigger")
+
+
+def test_partial_rms_with_refreshed_references(monkeypatch, tmp_path, feed):
+    from trading.simulation.exchange import Exchange
+
+    finalize = Exchange.finalize
+
+    def partial(self, now):
+        finalize(self, now)
+        self.db.execute("UPDATE interventions SET quantity=2 WHERE quantity=4")
+
+    monkeypatch.setattr(Exchange, "finalize", partial)
+    folder = tmp_path / "rms"
+    report = _export_case(folder, feed, SOURCE, SOURCE.head)
+    assert report["open"] == {"syn:ALPHA": -2}
+    reject_resealed(folder, feed, "RMS quantity")
+
+
+@pytest.mark.parametrize(
+    "edit,reason",
+    [
+        ("trigger", "fill before trigger"),
+        ("late", "fill before working"),
+        ("EXPIRED", "fill after terminal order"),
+        ("CANCELLED", "fill after terminal order"),
+        ("REJECTED", "fill after terminal order"),
+        ("usage", "slot usage"),
+        ("budget", "slot budget"),
+    ],
+)
+def test_fill_window_and_volume(base_export, edit, reason):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    fill = next(e for e in events if e["kind"] == "FILL")
+    order = next(e for e in events if e["kind"] == "ORDER" and e["order"] == fill["order"])
+    end = datetime.fromisoformat(fill["effective_at"])
+    if edit == "trigger":
+        order["payload"]["trigger"] = "1"
+    elif edit == "late":
+        # Accepted exactly at the open but not working until one second later.
+        order["at"] = (end - timedelta(minutes=1)).isoformat()
+    elif edit in ("usage", "budget"):
+        slot = next(
+            e["payload"]
+            for e in events
+            if e["kind"] == "SLOT"
+            and e["instrument"] == fill["instrument"]
+            and e["payload"]["used"]
+        )
+        slot["used"] = 3 if edit == "usage" else 10000
+    else:
+        terminal = dict(order, at=fill["effective_at"], payload=dict(order["payload"], status=edit))
+        if edit == "REJECTED":
+            terminal["order"] = None
+        events.append(terminal)
+    with pytest.raises(ValueError, match=reason):
+        CHECKER["check_bars"](
+            folder,
+            json.loads((folder / "audit.json").read_bytes()),
+            json.loads((folder / "report.json").read_bytes()),
+            events,
+        )
+
+
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_stop_requires_prior_eligible_bar(side):
+    start = datetime.fromisoformat("2026-01-06T03:52:00Z")
+    minute = timedelta(minutes=1)
+    evaluated = start + minute + timedelta(seconds=2)
+    order = dict(
+        at=(start - minute - timedelta(seconds=1)).isoformat(),
+        payload=dict(side=side, trigger="100"),
+    )
+    event = dict(
+        order="o",
+        intent="i",
+        evaluated_at=evaluated.isoformat(),
+        at=(evaluated + minute).isoformat(),
+    )
+    bar = dict(high="100", low="100")
+    tick = Fraction("0.05")
+
+    def verify(valid):
+        # A late delivery is valid if the evaluation preceded termination.
+        CHECKER["check_eligibility"](
+            event,
+            order,
+            start,
+            {("order", "o"): evaluated + timedelta(seconds=1)},
+            valid,
+            timedelta(seconds=1),
+        )
+
+    verify([(start - minute, bar, tick)])
+    with pytest.raises(ValueError, match="fill before trigger"):
+        verify([(start - 2 * minute, bar, tick), (start, bar, tick)])
+    missed = "99" if side == "BUY" else "101"
+    with pytest.raises(ValueError, match="fill before trigger"):
+        verify([(start - minute, dict(high=missed, low=missed), tick)])
+
+
+def test_accepted_stop_cannot_lose_trigger(base_export):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    order = next(e for e in events if e["kind"] == "ORDER" and e["payload"]["trigger"])
+    order["payload"]["trigger"] = None
+    with pytest.raises(ValueError, match="accepted order differs from intent"):
+        CHECKER["check_bars"](
+            folder,
+            json.loads((folder / "audit.json").read_bytes()),
+            json.loads((folder / "report.json").read_bytes()),
+            events,
+        )

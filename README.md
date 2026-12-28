@@ -1687,3 +1687,18 @@ carry `valuation_basis` (CURRENT_MARK, LAST_VALID_CLOSE or NONE) and
 separate from finalized performance. For a slot with both a missing band
 and a missing candle, UNRESOLVED_BAND takes precedence. Count M2 data gaps
 against the expected candle grid independently of exit qualifiers.
+
+### RC-3.27 order timing and finalization
+
+The paired checker compares accepted terms with the reserved intent. A fill
+minute must start at or after acceptance plus the configured working delay.
+A stop needs an earlier eligible valid candle that reached its trigger.
+A cancellation, expiry or rejection before evaluation invalidates the fill,
+even when reports arrive out of order. The venue window must contain the
+whole minute. Strategy fills must match each slot's used quantity within
+the lot-rounded participation budget.
+
+The final timestamp is derived from the pinned session close, clock allowance,
+maximum delivery delay and reconciliation timeout. Each scripted RMS action
+must close the instrument's full net position. These rules apply to the
+paired synthetic fixtures. Real broker behavior requires separate validation.

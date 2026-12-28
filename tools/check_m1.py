@@ -324,6 +324,58 @@ def check_execution(event, order, filled, band, row, offset):
     check(price == expected, "execution price")
 
 
+def terminal_times(events):
+    """Index the earliest terminal report, including rejections without venue IDs."""
+    stops = {}
+    for event in events:
+        if event["kind"] != "ORDER" or event["payload"]["status"] not in (
+            "CANCELLED",
+            "EXPIRED",
+            "REJECTED",
+        ):
+            continue
+        at = datetime.fromisoformat(event["at"])
+        for field in ("order", "intent"):
+            if event[field] is not None:
+                key = field, event[field]
+                stops[key] = min(at, stops.get(key, at))
+    return stops
+
+
+def check_eligibility(event, order, start, stops, valid, delay):
+    # Starts are already on the session grid. A mid-minute acceptance
+    # cannot use that minute's open. Delivery can lag evaluation.
+    working = datetime.fromisoformat(order["at"]) + delay
+    check(start >= working, "fill before working")
+    evaluated = datetime.fromisoformat(event["evaluated_at"])
+    for field in ("order", "intent"):
+        terminal = stops.get((field, event[field]))
+        check(terminal is None or evaluated <= terminal, "fill after terminal order")
+    terms = order["payload"]
+    if terms["trigger"] is None:
+        return
+    trigger = Fraction(terms["trigger"])
+    buy = terms["side"] == "BUY"
+    for t, bar, tick in valid:
+        if working <= t < start and not trigger % tick:
+            reached = Fraction(bar["high"]) >= trigger if buy else Fraction(bar["low"]) <= trigger
+            if reached:
+                return
+    raise ValueError("fill before trigger")
+
+
+def check_seal(audit, event):
+    """Derive the end of the drain from the pinned session and clock."""
+    payload = json.loads(audit["session_payload"])[2][1]
+    spec, market = dict(payload[1][1]), dict(payload[2][1])
+    clock = dict(spec["clock"][1])
+    close = datetime.fromisoformat(dict(market["session"][1])["close_at"][1])
+    drain = clock["allowance_us"] + clock["max_delivery_us"] + spec["reconcile_timeout_us"]
+    sealed = close + timedelta(microseconds=drain)
+    check(event["kind"] == "FINAL" and datetime.fromisoformat(event["at"]) == sealed, "seal time")
+    return sealed
+
+
 def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     """Rebuild the paired one-minute grid from the pinned session, not venue slots."""
     path = folder / "bars.json"
@@ -371,20 +423,31 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     check(missing <= expected, "missing slots outside schedule")
     check(bars.keys() == expected - missing, "bar coverage")
     spec = dict(json.loads(audit["session_payload"])[2][1][1][1])
-    lag = timedelta(microseconds=dict(spec["clock"][1])["lag_us"])
+    clock = dict(spec["clock"][1])
+    lag = timedelta(microseconds=clock["lag_us"])
+    delay = timedelta(microseconds=clock["order_us"])
     last = {}
 
     slots = set()
     marked = set()
     qualified = set()
     orders = {}
+    intents = {}
     filled = Counter()
+    stops = terminal_times(events)
+    valid = defaultdict(list)
+    used = {}
+    executed = Counter()
+    participation = Fraction(market["participation"][1])
     offset = market["offset_ticks"]
     check(type(offset) is int and offset >= 0, "execution offset")
     for e in events:
         p = e["payload"]
         s = e["instrument"]
-        if e["kind"] == "ORDER" and p["status"] == "ACCEPTED":
+        if e["kind"] == "INTENT":
+            check(e["intent"] not in intents, "duplicate intent")
+            intents[e["intent"]] = e
+        elif e["kind"] == "ORDER" and p["status"] == "ACCEPTED":
             check(e["order"] and e["order"] not in orders, "duplicate accepted order")
             orders[e["order"]] = e
         elif e["kind"] == "SLOT":
@@ -403,9 +466,17 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
             band = active_band(bands, s, t)
             quality = "UNRESOLVED_BAND" if not band else "MISSING" if not row else "VALID"
             check(p["quality"] == quality, "slot quality")
+            used[key] = p["used"]
+            check(type(used[key]) is int and used[key] >= 0, "slot usage")
             if quality != "VALID":
+                check(used[key] == 0, "invalid slot usage")
                 qualified.add((s, stamp(p["start"])))
             else:
+                lot = band["lot"]
+                budget = (row["volume"] * participation // lot) * lot
+                check(used[key] <= budget, "slot budget")
+                if band["trading"]:
+                    valid[s].append((t, row, Fraction(band["tick"][1])))
                 last[s] = (t + minute, Fraction(row["close"]))
         elif e["kind"] == "MARK":
             at = datetime.fromisoformat(e["at"])
@@ -447,6 +518,21 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
             )
             check_execution(e, orders.get(e["order"]), filled, band, row, offset)
             check(e["evaluated_at"] == row["available"], "fill evaluation")
+            check_eligibility(e, orders[e["order"]], t, stops, valid[s], delay)
+            executed[s, t] += abs(p["quantity"])
+    for order in orders.values():
+        intent = intents.get(order["intent"])
+        check(
+            intent is not None
+            and intent["instrument"] == order["instrument"]
+            and datetime.fromisoformat(intent["at"]) <= datetime.fromisoformat(order["at"])
+            and all(
+                intent["payload"][k] == order["payload"][k]
+                for k in ("trigger", "limit", "quantity", "side", "reference")
+            ),
+            "accepted order differs from intent",
+        )
+    check(all(executed[key] == n for key, n in used.items()), "slot usage")
     check(slots == marked == expected, "mark or slot coverage")
     return qualified, bars
 
@@ -652,6 +738,7 @@ def _audit_case(folder, expected, manifest, commit, references):
             trade = e["trade"]
             check(trade not in trades and trade not in external, "duplicate trade")
             if e["intent"] is None:
+                check(type(q) is int and q != 0 and positions[symbol] == 0, "RMS quantity")
                 evidence = evidence_digest("rms-fill", trade, q, ["decimal", p["price"]])
                 check(evidence == p["evidence"], "RMS evidence")
                 external[trade] = (
@@ -672,6 +759,7 @@ def _audit_case(folder, expected, manifest, commit, references):
             posted += Fraction(p["cash"])
             fees += sum(Fraction(v) for _, v in p["costs"])
 
+    check(Counter(v[0] for v in external.values()) == Counter(a[0] for a in actions), "RMS count")
     exposure = {s: q for s, q in positions.items() if q}
     balance = report["balance"]
     check(
@@ -685,7 +773,7 @@ def _audit_case(folder, expected, manifest, commit, references):
     check(cash - fees == posted == Fraction(balance["cash"]), "cash")
     check(fees == Fraction(balance["fees"]) + Fraction(balance["fixed"]), "costs")
     final = events[-1]["payload"]
-    sealed = datetime.fromisoformat(events[-1]["at"])
+    sealed = check_seal(audit, events[-1])
     valuations = {}
     for (symbol, start), row in bars.items():
         end = datetime.fromisoformat(row["end"])
@@ -801,6 +889,19 @@ def _audit_case(folder, expected, manifest, commit, references):
                     == fill_times,
                     "delivery slots",
                 )
+                windows = {
+                    intent: (datetime.fromisoformat(working), datetime.fromisoformat(cancel))
+                    for intent, working, cancel in db.execute(
+                        "SELECT intent,working,cancel_at FROM orders"
+                    )
+                }
+                for trade, (intent, *_) in deliveries.items():
+                    working, cancel = windows[intent]
+                    start = datetime.fromisoformat(fill_times[trade][0])
+                    check(
+                        working <= start and start + timedelta(minutes=1) <= cancel,
+                        "venue fill window",
+                    )
                 recorded = db.execute(
                     "SELECT instrument,notice,price,survivor FROM interventions ORDER BY rowid"
                 ).fetchall()
