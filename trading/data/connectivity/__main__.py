@@ -18,7 +18,7 @@ from trading.domain.reference import IST
 from ..analytics_reader import __main__ as reader
 from ..history_quality import MINUTE, Audit, Finding, _audit_grid
 from ..quality_report import QualityReport, SessionReport
-from ..upstox_mock import MockError, Reply, _decode, _minutes
+from ..upstox_mock import InvalidResponse, Reply, _decode, _minutes
 
 DAYS = tuple(date.fromisoformat(reader.FIRST) + timedelta(days=i) for i in range(5))
 FAILURES = {
@@ -54,16 +54,20 @@ def _batch(payload: bytes, cutoff: datetime):
         body = base64.b64decode(encoded, validate=True)
         fingerprint = hashlib.sha256(body)
         digest.update(fingerprint.digest())
+        reason = row_number = None
         try:
             rows = _parse(body, symbol, cutoff)
-        except MockError:
+        except InvalidResponse as failure:
             rows = None
+            reason, row_number = failure.reason.name, failure.row
         responses.append(
             dict(
                 instrument=symbol,
                 path=reader._path(symbol),
                 sha256=fingerprint.hexdigest(),
                 parse="INVALID_RESPONSE" if rows is None else "OK",
+                reason=reason,
+                row_number=row_number,
             )
         )
         for day in DAYS:
@@ -113,7 +117,7 @@ def _save(quality, responses, cutoff):
     target = directory / f"pilot-{run_id}.json"
     evidence = canonical_json(
         dict(
-            schema_version=1,
+            schema_version=2,
             run_id=run_id,
             batch_received_utc=cutoff.astimezone(UTC).isoformat(),
             host=reader.HOST,
@@ -176,6 +180,10 @@ def main():
         )
         sys.exit(2)
     print(quality.markdown())
+    for item in responses:
+        if item["reason"]:
+            location = f" row {item['row_number']}" if item["row_number"] else ""
+            print(f"Parse failure {item['instrument']} {item['reason']}{location}")
     print("Local evidence", filename)
     print("Assumed regular sessions. Dated tick checks unavailable. No trading approval.")
     sys.exit({"CLEAN": 0, "REVIEW": 1, "BLOCKED": 2}[quality.status])

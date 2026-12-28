@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
+from enum import StrEnum, auto
 
 from trading.domain.reference import IST
 
@@ -20,6 +21,42 @@ HISTORY = ORIGIN + "/v3/historical-candle/"
 
 class MockError(ValueError):
     """Static public failure codes. Never include provider messages or input strings."""
+
+
+class ParseReason(StrEnum):
+    """Only these fixed identifiers may leave the decoder."""
+
+    RESPONSE_METADATA = auto()
+    JSON_FORMAT = auto()
+    DUPLICATE_KEY = auto()
+    NONFINITE_NUMBER = auto()
+    RESPONSE_STATUS = auto()
+    DATA_SHAPE = auto()
+    CANDLES_SHAPE = auto()
+    EMPTY_CANDLES = auto()
+    ROW_SHAPE = auto()
+    TIMESTAMP_FORMAT = auto()
+    TIMESTAMP_VALUE = auto()
+    DUPLICATE_TIMESTAMP = auto()
+    UNCLOSED_MINUTE = auto()
+    DATE_RANGE = auto()
+    PRICE_TYPE = auto()
+    PRICE_RANGE = auto()
+    PRICE_PRECISION = auto()
+    OHLC_RANGE = auto()
+    VOLUME_TYPE = auto()
+    ZERO_VOLUME = auto()
+    VOLUME_RANGE = auto()
+    OPEN_INTEREST_TYPE = auto()
+    OPEN_INTEREST_VALUE = auto()
+    OTHER = auto()
+
+
+class InvalidResponse(MockError):
+    def __init__(self, reason: ParseReason, row: int | None = None):
+        super().__init__("INVALID_RESPONSE")
+        self.reason = reason
+        self.row = row
 
 
 @dataclass(frozen=True)
@@ -58,25 +95,29 @@ def _key(symbol):
 
 def _price(value):
     if type(value) not in (int, Decimal):
-        raise ValueError
+        raise InvalidResponse(ParseReason.PRICE_TYPE)
     p = Decimal(value)
-    if not p.is_finite() or not 0 < p < 10**12 or p.as_tuple().exponent < -12:
-        raise ValueError
+    if not p.is_finite() or not 0 < p < 10**12:
+        raise InvalidResponse(ParseReason.PRICE_RANGE)
+    if p.as_tuple().exponent < -12:
+        raise InvalidResponse(ParseReason.PRICE_PRECISION)
     return p
 
 
 def _object(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError
+        raise InvalidResponse(ParseReason.DUPLICATE_KEY)
     return result
 
 
 def _nonfinite(_):
-    raise ValueError
+    raise InvalidResponse(ParseReason.NONFINITE_NUMBER)
 
 
 def _decode(reply, parse):
+    reason = ParseReason.RESPONSE_METADATA
+    row = None
     try:
         if (
             type(reply.received_at) is not datetime
@@ -86,49 +127,71 @@ def _decode(reply, parse):
             or len(reply.body) > MAX_BYTES
         ):
             raise ValueError
+        reason = ParseReason.JSON_FORMAT
         payload = json.loads(
             reply.body.decode("utf-8"),
             parse_float=Decimal,
             object_pairs_hook=_object,
             parse_constant=_nonfinite,
         )
-        if payload["status"] != "success" or not isinstance(payload["data"], dict):
+        reason = ParseReason.RESPONSE_STATUS
+        if not isinstance(payload, dict) or payload.get("status") != "success":
             raise ValueError
+        reason = ParseReason.DATA_SHAPE
+        if not isinstance(payload.get("data"), dict):
+            raise ValueError
+        reason = ParseReason.OTHER
         return parse(payload["data"], reply.received_at)
+    except InvalidResponse as failure:
+        reason, row = failure.reason, failure.row
     except (ValueError, KeyError, TypeError, ArithmeticError, RecursionError):
         pass
     # Outside the handler so even chained exceptions cannot expose the body.
-    raise MockError("INVALID_RESPONSE")
+    raise InvalidResponse(reason, row)
 
 
 def _minutes(data, received, symbol, dates):
-    rows = data["candles"]
-    if not isinstance(rows, list) or not rows:
-        raise ValueError
+    rows = data.get("candles")
+    if not isinstance(rows, list):
+        raise InvalidResponse(ParseReason.CANDLES_SHAPE)
+    if not rows:
+        raise InvalidResponse(ParseReason.EMPTY_CANDLES)
     result = {}
-    for row in rows:
+    for index, row in enumerate(rows, 1):
         if not isinstance(row, list) or len(row) != 7:
-            raise ValueError
+            raise InvalidResponse(ParseReason.ROW_SHAPE, index)
         stamp, opening, high, low, close, volume, oi = row
         if type(stamp) is not str or not re.fullmatch(
             r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00[+]05:30", stamp
         ):
-            raise ValueError
-        start = datetime.fromisoformat(stamp)
-        if start in result or start + MINUTE > received:
-            raise ValueError
-        opening, high, low, close = map(_price, (opening, high, low, close))
-        if (
-            not low <= min(opening, close) <= max(opening, close) <= high
-            or type(volume) is not int
-            or not 0 < volume < 10**18
-        ):
-            raise ValueError
-        if type(oi) is not int or oi != 0:
-            raise ValueError
+            raise InvalidResponse(ParseReason.TIMESTAMP_FORMAT, index)
+        try:
+            start = datetime.fromisoformat(stamp)
+        except ValueError:
+            raise InvalidResponse(ParseReason.TIMESTAMP_VALUE, index) from None
+        if start in result:
+            raise InvalidResponse(ParseReason.DUPLICATE_TIMESTAMP, index)
+        if start + MINUTE > received:
+            raise InvalidResponse(ParseReason.UNCLOSED_MINUTE, index)
+        try:
+            opening, high, low, close = map(_price, (opening, high, low, close))
+        except InvalidResponse as failure:
+            raise InvalidResponse(failure.reason, index) from None
+        if not low <= min(opening, close) <= max(opening, close) <= high:
+            raise InvalidResponse(ParseReason.OHLC_RANGE, index)
+        if type(volume) is not int:
+            raise InvalidResponse(ParseReason.VOLUME_TYPE, index)
+        if volume == 0:
+            raise InvalidResponse(ParseReason.ZERO_VOLUME, index)
+        if not 0 < volume < 10**18:
+            raise InvalidResponse(ParseReason.VOLUME_RANGE, index)
+        if type(oi) is not int:
+            raise InvalidResponse(ParseReason.OPEN_INTEREST_TYPE, index)
+        if oi != 0:
+            raise InvalidResponse(ParseReason.OPEN_INTEREST_VALUE, index)
         if dates is None:
             if start.date() != received.astimezone(IST).date():
-                raise ValueError
+                raise InvalidResponse(ParseReason.DATE_RANGE, index)
             result[start] = Confirmation(
                 instrument_id=symbol,
                 start=start,
@@ -141,7 +204,7 @@ def _minutes(data, received, symbol, dates):
             )
         else:
             if not dates[0] <= start.date() <= dates[1] <= received.astimezone(IST).date():
-                raise ValueError
+                raise InvalidResponse(ParseReason.DATE_RANGE, index)
             result[start] = HistoricalMinute(
                 symbol, start, (opening, high, low, close), volume, received
             )

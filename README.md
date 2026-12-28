@@ -111,6 +111,23 @@ Windows CI exercises a unique disposable test credential with dummy bytes.
 See [API usage](https://upstox.com/developer/api-documentation/api-usage-policy/)
 and [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/).
 
+### M2.4.4 historical response diagnostics
+
+The Windows pilot evidence envelope now uses schema version 2. The nested
+quality report and exit codes are unchanged. Each response retains its
+`parse` result and adds `reason` and `row_number`. Both are null on success.
+On failure, the terminal prints one line per rejected instrument, for example
+`Parse failure INFY DUPLICATE_TIMESTAMP row 2`. The optional one-based index
+refers to the original array order, before sorting. A response-level error
+such as EMPTY_CANDLES has no row number.
+
+The reason identifies the first failed validation. One rejected row still
+blocks all five sessions for that instrument. Zero accepted minutes cannot
+establish how many candles the provider returned. No provider message, raw
+row, or exception text is included in these diagnostics. Earlier reports
+contain only hashes and parse outcomes for the bodies. They cannot be
+reparsed. Keep them private and do not automatically repeat a batch.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

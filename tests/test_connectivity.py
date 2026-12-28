@@ -257,6 +257,7 @@ def test_local_evidence(monkeypatch, tmp_path, capsys, duplicate):
     raw = path.read_bytes()
     assert TOKEN not in raw and TOKEN.decode() not in out and b'"candles"' not in raw
     doc = json.loads(raw)
+    assert doc["schema_version"] == 2
     assert path.name == f"pilot-{doc['run_id']}.json"
     assert path.name in out and doc["batch_received_utc"] == AT.isoformat()
     assert doc["host"] == reader.HOST and doc["api_version"] == "v3"
@@ -267,6 +268,9 @@ def test_local_evidence(monkeypatch, tmp_path, capsys, duplicate):
         assert item["sha256"] == hashlib.sha256(base64.b64decode(encoded)).hexdigest()
         bad = duplicate and name == b"INFY"
         assert item["parse"] == ("INVALID_RESPONSE" if bad else "OK")
+        assert item["reason"] == ("DUPLICATE_TIMESTAMP" if bad else None)
+        assert item["row_number"] == (1876 if bad else None)
+    assert ("Parse failure INFY DUPLICATE_TIMESTAMP row 1876" in out) == duplicate
     summary = doc["quality"]["summary"]
     assert summary["status"] == status
     assert summary["expected_minutes"] == 9375
@@ -294,3 +298,70 @@ def test_failed_publish_leaves_no_partial_report(monkeypatch, tmp_path, capsys):
     result = capsys.readouterr()
     assert not result.out and TOKEN.decode() not in result.err
     assert "could not be saved" in result.err
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        (0, "2026-12-18T09:15:00Z", "TIMESTAMP_FORMAT"),
+        (0, "2026-12-32T09:15:00+05:30", "TIMESTAMP_VALUE"),
+        (0, "2026-12-13T09:15:00+05:30", "DATE_RANGE"),
+        (0, "2026-12-20T09:15:00+05:30", "UNCLOSED_MINUTE"),
+        (1, TOKEN.decode(), "PRICE_TYPE"),
+        (2, 1.2345678901234, "PRICE_PRECISION"),
+        (2, -1, "PRICE_RANGE"),
+        (3, 108, "OHLC_RANGE"),
+        (5, 0, "ZERO_VOLUME"),
+        (5, -1, "VOLUME_RANGE"),
+        (5, True, "VOLUME_TYPE"),
+        (6, None, "OPEN_INTEREST_TYPE"),
+        (6, 1, "OPEN_INTEREST_VALUE"),
+    ],
+)
+def test_first_rejected_row(field, value, reason):
+    data = json.loads(base64.b64decode(payload(1).splitlines()[0].split()[1]))
+    data["data"]["candles"][1][field] = value
+    data["data"]["candles"][2] = [TOKEN.decode()]
+    with pytest.raises(pilot.InvalidResponse) as exc:
+        pilot._parse(json.dumps(data).encode(), "INFY", AT)
+    assert exc.value.reason.name == reason and exc.value.row == 2
+    assert str(exc.value) == "INVALID_RESPONSE" and exc.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "body,reason",
+    [
+        (TOKEN, "JSON_FORMAT"),
+        (b'{"status":"error","message":"secret"}', "RESPONSE_STATUS"),
+        (b'{"status":"success","data":null}', "DATA_SHAPE"),
+        (b'{"status":"success","data":{}}', "CANDLES_SHAPE"),
+        (b'{"status":"success","data":{"candles":[]}}', "EMPTY_CANDLES"),
+        (b'{"status":"success","status":"error"}', "DUPLICATE_KEY"),
+        (b'{"status":NaN}', "NONFINITE_NUMBER"),
+    ],
+)
+def test_response_diagnostics(body, reason):
+    with pytest.raises(pilot.InvalidResponse) as exc:
+        pilot._parse(body, "INFY", AT)
+    assert exc.value.reason.name == reason and exc.value.row is None
+    assert str(exc.value) == "INVALID_RESPONSE" and exc.value.__context__ is None
+
+
+def test_distinct_blocked_responses(monkeypatch, tmp_path, capsys):
+    lines = []
+    for index, symbol in enumerate(reader.SAMPLE, 1):
+        doc = json.loads(base64.b64decode(payload(1).splitlines()[0].split()[1]))
+        doc["data"]["candles"][index - 1] = [TOKEN.decode()]
+        lines.append(symbol.encode() + b" " + base64.b64encode(json.dumps(doc).encode()))
+    assert run_offline(monkeypatch, tmp_path, b"\n".join(lines)) == 2
+    [path] = tmp_path.rglob("pilot-*.json")
+    raw = path.read_bytes()
+    result = json.loads(raw)
+    output = capsys.readouterr()
+    assert TOKEN not in raw and TOKEN.decode() not in output.out + output.err
+    assert len({r["sha256"] for r in result["responses"]}) == 5
+    for index, item in enumerate(result["responses"], 1):
+        assert item["reason"] == "ROW_SHAPE" and item["row_number"] == index
+        assert f"Parse failure {item['instrument']} ROW_SHAPE row {index}" in output.out
+    assert result["quality"]["summary"]["errors"] == {"INVALID_RESPONSE": 25}
+    assert result["quality"]["summary"]["valid_minutes"] == 0
