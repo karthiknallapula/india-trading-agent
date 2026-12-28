@@ -580,21 +580,20 @@ credential isolation, verified provider coverage or account access is implied.
 
 ## Reproducible local development
 
-Python 3.12 and uv. The checked-in `uv.lock` is the resolved dependency graph
-(including hashes and platform markers); use `--locked` so it is not modified
-implicitly. Use CPython 3.12.16 for the reviewed baseline. The Linux run used
-uv 0.13.15. The Windows installation was reported as uv 0.14.0. Both systems
-passed locked sync and the research tests with the same lockfile, with a
-Windows skip for unavailable symlink privileges. Linux covers that test.
-Record both tool versions with each acceptance run. For another uv version,
-repeat the checks below and confirm the lockfile stays unchanged before
-claiming compatibility. These observations cover the tested environments only.
+Use CPython 3.12.16 and uv 0.14.0 for acceptance. The project supports
+Python 3.12 for development. The exact acceptance interpreter is recorded
+in `.python-version`. Record both versions and the checkout SHA before
+comparing runs. The dependency graph in `uv.lock` must remain unchanged.
+Historical results retain the versions used for those measurements.
 
 ```sh
+git rev-parse HEAD
+git status --porcelain
 uv --version
-uv sync --locked
-uv run --locked python --version
+uv python install 3.12.16
 uv lock --check
+uv sync --locked
+uv run --locked python -VV
 uv run --locked pytest -q -rs --hypothesis-show-statistics
 uv run --locked ruff check .
 uv run --locked ruff format --check .
@@ -1569,8 +1568,11 @@ uv run --locked python -m benchmarks.offline --warmups 1 --repeats 7 --output ru
 ```
 
 [Raw Linux baseline](benchmarks/baseline-linux.json), 24 December 2026.
-The timings are historical. The archived replay hashes were refreshed for
-RC-3.13. From RC-3.18 the workload test reads the current base hashes from
+The baseline revision identifies the commit that first published the timing
+sample. The exact measured source is described by its source, harness and
+lock fingerprints. RC-3.24 restores the original workload hashes and records
+the later RC-3.13 hash refresh separately under `replay_hash_refresh`.
+No timing samples were regenerated. The workload test reads current hashes from
 `tests/golden/replay.sha256` and checks all other workload fields against
 the archived sample.
 The host exposed an AMD EPYC 9V74 CPU, Linux x86-64, Python 3.12.16 and

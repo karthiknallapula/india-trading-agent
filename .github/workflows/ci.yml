@@ -24,7 +24,7 @@ jobs:
     name: Validation (${{ matrix.os }})
 
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     strategy:
       fail-fast: false
@@ -46,13 +46,24 @@ jobs:
           enable-cache: true
 
       - name: Install Python
-        run: uv python install 3.12
+        run: uv python install 3.12.16
 
       - name: Verify dependency lock
         run: uv lock --check
 
       - name: Install dependencies
         run: uv sync --locked
+
+      - name: Verify acceptance toolchain and checkout
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          uv --version
+          test "$(uv --version | cut -d' ' -f2)" = "0.14.0"
+          uv run --locked python -VV
+          uv run --locked python -c "import pathlib, platform, sys; sys.exit(platform.python_version() != pathlib.Path('.python-version').read_text().strip())"
 
       - name: Run automated tests
         run: uv run --locked pytest -q -rs --hypothesis-show-statistics
@@ -65,3 +76,18 @@ jobs:
 
       - name: Run SQLite restart simulation
         run: uv run --locked python -m trading.simulation.demo --root runs/ci-restart
+
+      - name: Verify two fresh synthetic exports
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          uv run --locked python -m trading.simulation.acceptance --root "$RUNNER_TEMP/replay-a"
+          uv run --locked python -m trading.simulation.acceptance --root "$RUNNER_TEMP/replay-b"
+          uv run --locked python tools/check_m1.py "$RUNNER_TEMP/replay-a" "$RUNNER_TEMP/replay-b" --commit "$GITHUB_SHA"
+          for case in base lock outage movement restart delay rms fee-b exit-data rms-charge missing-band; do
+            for file in economic.jsonl recovery.jsonl report.json bars.json; do
+              cmp "$RUNNER_TEMP/replay-a/$case/$file" "$RUNNER_TEMP/replay-b/$case/$file"
+              (cd "$RUNNER_TEMP/replay-a" && sha256sum "$case/$file")
+            done
+          done
+          test -z "$(git status --porcelain)"

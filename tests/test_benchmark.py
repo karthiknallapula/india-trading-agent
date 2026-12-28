@@ -12,6 +12,22 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMAND = [sys.executable, "-m", "benchmarks.offline"]
 
 
+def test_baseline_provenance():
+    baseline = json.loads((ROOT / "benchmarks/baseline-linux.json").read_text())
+    assert baseline["baseline_revision_kind"] == "first_published_sample"
+    assert baseline["baseline_revision"] == "4737619b8d0c0358ce0cfb29f7c51d31fcd6ae00"
+    assert baseline["workload"]["replay_hashes"] == [
+        "1173817c06e68c723548f1d1709ec9341fc3fe3f1fad01a308a20f8a8beebff7",
+        "647179dde9b064abc0ec83a08e7a2097c5a1ace79ffcfefb558521c6ba11d8a6",
+    ]
+    refresh = baseline["replay_hash_refresh"]
+    assert refresh["revision"] == "3e6c50e09976bf017ac5909072ca98626ed19cc6"
+    assert refresh["replay_hashes"] == [
+        "687db041a7d1bfa967dc8355e03c7ce6445f24dc52cb260e0c88c01ae08df07b",
+        "8801009555e12dee338e68fd66122fc46483eff5e442fba689c5959de733a270",
+    ]
+
+
 def test_benchmark_workload(tmp_path):
     output = tmp_path / "nested" / "sample.json"
     subprocess.run(

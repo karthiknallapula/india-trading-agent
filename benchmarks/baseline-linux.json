@@ -1,4 +1,13 @@
 {
+  "baseline_revision": "4737619b8d0c0358ce0cfb29f7c51d31fcd6ae00",
+  "baseline_revision_kind": "first_published_sample",
+  "replay_hash_refresh": {
+    "revision": "3e6c50e09976bf017ac5909072ca98626ed19cc6",
+    "replay_hashes": [
+      "687db041a7d1bfa967dc8355e03c7ce6445f24dc52cb260e0c88c01ae08df07b",
+      "8801009555e12dee338e68fd66122fc46483eff5e442fba689c5959de733a270"
+    ]
+  },
   "events_per_second": 281.8414365038638,
   "harness_sha256": "6c00366bc49f78ae445f57616075bbca23ce1d584d2c8ab3a6e0d4159a22381c",
   "lock_sha256": "83862e68fd88cdded5df7bd19a01707c01a6f4c1c83eb9ae2d88e07bd1133361",
@@ -266,8 +275,8 @@
     "events": 200,
     "query_rows": 470,
     "replay_hashes": [
-      "687db041a7d1bfa967dc8355e03c7ce6445f24dc52cb260e0c88c01ae08df07b",
-      "8801009555e12dee338e68fd66122fc46483eff5e442fba689c5959de733a270"
+      "1173817c06e68c723548f1d1709ec9341fc3fe3f1fad01a308a20f8a8beebff7",
+      "647179dde9b064abc0ec83a08e7a2097c5a1ace79ffcfefb558521c6ba11d8a6"
     ],
     "rows": 1101,
     "slots": 48,
