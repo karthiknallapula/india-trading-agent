@@ -250,6 +250,58 @@ Offline tests use fabricated candles only.
 uv run --locked pytest -q tests/test_private_history.py tests/test_connectivity.py tests/test_pilot_quota.py -rs
 ```
 
+### M2.4.10 daily NSE instrument observations
+
+Import one authorized [Upstox NSE beginning-of-day JSON gzip](https://upstox.com/developer/api-documentation/instruments)
+per day locally. This offline tool has no downloader, scheduled task or token.
+Keep the original `NSE.json.gz` in a private, unsynced folder outside Git.
+Use the original compressed file without editing or recompressing. On
+Windows, replace the source location below with your private copy.
+
+```powershell
+$file = Join-Path $env:LOCALAPPDATA 'IndiaTradingAgent\incoming\NSE.json.gz'
+$sourceHash = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+$result = uv run --locked python -m trading.data.instrument_snapshots capture $file --sha256 $sourceHash
+if ($LASTEXITCODE -ne 0) { throw 'Capture blocked' }
+$current = $result | ConvertFrom-Json
+$current
+uv run --locked python -m trading.data.instrument_snapshots verify $current.pin
+```
+
+Keep the returned snapshot pin separately. The source hash detects a file
+change between hashing and import. Neither digest proves authenticity.
+The tool records the time of local observation, including the IST date.
+A stale file can be observed today. Publication, freshness, effective dates
+and completeness remain unverified. Never backfill a past universe from
+a current file or treat observation as authority to trade.
+
+To compare two independently retained pins, set `$previousPin` to the
+earlier pin and run locally. Keep the comparison private.
+
+```powershell
+uv run --locked python -m trading.data.instrument_snapshots compare $previousPin $current.pin
+```
+
+Capture and verify return summary JSON. Compare reports appearances,
+disappearances, changed fields and symbol reassignments by instrument key.
+Identical source bytes are flagged even across dates. An exchange token
+is not an identity. An absence alone cannot establish a delisting, and a
+reassigned symbol does not prove continuity between ISINs. Exit 0 means
+the operation succeeded with REVIEW status. Exit 2 means blocked.
+
+The application preserves the full compressed input and a normalized
+index restricted to NSE_EQ / EQ, including ISIN, symbol, lot size, exact
+provider tick value and CAS eligibility. Missing or null CAS is unknown.
+The instrument schema does not establish rupee conversion here. Do not
+use provider ticks as dated price checks. Other series remain raw only.
+Duplicate identifiers or symbols, invalid rows and oversized files block
+capture. Limits are 32 MiB compressed, 192 MiB expanded, 64 MiB archived.
+
+Files under `%LOCALAPPDATA%\IndiaTradingAgent\private-instruments` use
+the M2.4.9 private storage controls and require the same private encrypted
+volume. Verification rebuilds the index and checks every byte against the
+pin. No integration with execution, backtesting or reference acceptance.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

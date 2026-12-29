@@ -1,16 +1,12 @@
 """Opt-in private pilot captures. Never a replay feed or an accepted snapshot."""
 
 import base64
-import hashlib
 import json
-import os
-import re
 from datetime import UTC, datetime
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from trading.domain.encoding import canonical_json
 
+from .. import private_store
 from ..analytics_reader import __main__ as reader
 from .assessment import assess
 from .scope import CLOSE, OPEN
@@ -18,23 +14,12 @@ from .scope import CLOSE, OPEN
 MAX_CAPTURE = 32_000_000
 
 
+FOLDER = "private-history"
+SUFFIX = ".ita-history"
+
+
 def directory(*, create=False):
-    base = Path(os.environ.get("LOCALAPPDATA", ""))
-    root = base / "IndiaTradingAgent" / "private-history"
-    if not base.is_absolute() or base.drive.startswith("\\\\") or ".." in base.parts:
-        raise ValueError("Unsafe archive root")
-    for part in (root, *root.parents):
-        if (
-            part.is_symlink()
-            or part.is_junction()
-            or part.name.lower().startswith("onedrive")
-            or (part / ".git").is_file()
-            or (part / ".git" / "HEAD").is_file()
-        ):
-            raise ValueError("Unsafe archive location")
-    if create:
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return root
+    return private_store.directory(FOLDER, create=create)
 
 
 def _encode(cutoff, quality, responses, decoded):
@@ -82,40 +67,12 @@ def store(payload: bytes, cutoff: datetime) -> str:
         raise ValueError("Missing receipt timezone")
     cutoff = cutoff.astimezone(UTC)
     data = _encode(cutoff, *assess(payload, cutoff))
-    if len(data) > MAX_CAPTURE:
-        raise ValueError("Oversize capture")
-    pin = hashlib.sha256(data).hexdigest()
-    root = directory(create=True)
-    target = root / f"{pin}.ita-history"
-    # Link a complete, flushed file without overwriting any existing version.
-    with NamedTemporaryFile(dir=root, suffix=".ita-part", delete_on_close=False) as tmp:
-        tmp.write(data)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-        tmp.close()
-        try:
-            os.link(tmp.name, target)
-        except FileExistsError:
-            if _read(pin) != data:
-                raise ValueError("Conflicting capture") from None
-    return pin
-
-
-def _read(pin):
-    if not re.fullmatch("[a-f0-9]{64}", pin):
-        raise ValueError("Invalid archive pin")
-    path = directory() / f"{pin}.ita-history"
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_CAPTURE:
-        raise ValueError("Invalid capture")
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != pin:
-        raise ValueError("Capture changed")
-    return data
+    return private_store.publish(data, FOLDER, SUFFIX, MAX_CAPTURE)
 
 
 def verify(pin):
     """Reconstruct every derived field from the original five body bytes."""
-    data = _read(pin)
+    data = private_store.read(pin, FOLDER, SUFFIX, MAX_CAPTURE)
     doc = json.loads(data)
     cutoff = datetime.fromisoformat(doc["batch_received_utc"])
     lines = []

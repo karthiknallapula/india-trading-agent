@@ -37,3 +37,5 @@ Thumbs.db
 # Private offline history captures and staging files
 *.ita-history
 *.ita-part
+*.ita-instruments
+NSE.json.gz

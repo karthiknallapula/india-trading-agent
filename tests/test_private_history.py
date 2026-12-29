@@ -113,7 +113,7 @@ def test_no_partial_or_unsafe_content(monkeypatch, tmp_path, root, capsys, probl
 
 @pytest.mark.parametrize("operation", ["fsync", "link"])
 def test_interrupted_publish(root, monkeypatch, operation):
-    monkeypatch.setattr(archive.os, operation, Mock(side_effect=OSError("disk")))
+    monkeypatch.setattr(archive.private_store.os, operation, Mock(side_effect=OSError("disk")))
     with pytest.raises(OSError):
         archive.store(payload(), AT)
     assert not list(root.iterdir())
