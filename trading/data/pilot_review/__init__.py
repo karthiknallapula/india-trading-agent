@@ -8,12 +8,27 @@ from datetime import datetime
 
 from .. import instrument_snapshots
 from ..analytics_reader import __main__ as reader
-from ..connectivity.archive import verified_batch
+from ..connectivity import archive
 from ..connectivity.scope import DAYS
+from .aggregation import summarize
 from .baseline import distribution, exclusions, load, single_snapshot
 
 
-def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=None, report=None):
+def review(
+    snapshot_pin: str,
+    as_of: datetime,
+    *,
+    history_pin=None,
+    baseline=None,
+    report=None,
+    aggregate=False,
+):
+    if aggregate:
+        if report is None:
+            raise ValueError("Prior report required")
+        if history_pin is None:
+            (path,) = archive.directory().glob(f"*{archive.SUFFIX}")
+            history_pin = path.stem
     prior = None
     if report is not None:
         if baseline is not None:
@@ -56,7 +71,7 @@ def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=Non
             valid_minutes=prior.quality.summary()["valid_minutes"], **distribution(prior.quality)
         )
     if history_pin is not None:
-        received, quality, decoded = verified_batch(history_pin)
+        received, quality, decoded = archive.verified_batch(history_pin)
         if received > as_of:
             raise ValueError("Future receipt")
         summary = quality.summary()
@@ -94,5 +109,7 @@ def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=Non
             history=summary,
             **distribution(quality),
         )
+        if aggregate and not problems:
+            result["aggregation"] = summarize(received, quality, decoded)
     result["status"] = "BLOCKED" if problems else "REVIEW"
     return result

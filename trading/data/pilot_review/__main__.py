@@ -38,6 +38,11 @@ def main():
     reconcile.add_argument("report", help="Prior local schema-4 pilot report filename")
     reconcile.add_argument("--snapshot", help="Required when multiple observations exist")
     reconcile.add_argument("--history", help="Pin of a later private capture")
+    reconcile.add_argument(
+        "--five-minute",
+        action="store_true",
+        help="Verify derived bars from a single or explicitly pinned history capture",
+    )
     args = parser.parse_args()
     stage = "offline verification"
     try:
@@ -59,9 +64,17 @@ def main():
             if not args.summary_only:
                 result["snapshot_pin"] = pin
         elif args.command == "reconcile":
-            stage = "offline report and capture reconciliation"
+            stage = (
+                "offline five-minute checks"
+                if args.five_minute
+                else "offline report and capture reconciliation"
+            )
             result = review(
-                args.snapshot, datetime.now(UTC), history_pin=args.history, report=args.report
+                args.snapshot,
+                datetime.now(UTC),
+                history_pin=args.history,
+                report=args.report,
+                aggregate=args.five_minute,
             )
         else:
             result = review(

@@ -424,6 +424,38 @@ retained captures for candle-level comparison. A matching digest with an
 inconsistent audit also blocks. Exit 0 means REVIEW and exit 2 means BLOCKED.
 Neither command retrieves data, exposes pins in its output or approves replay.
 
+### M2.4.14 offline five-minute checks and volume warnings
+
+Use the same report filename as M2.4.13. This command requires a matching
+retained history capture. If there is more than one local history file or
+instrument observation, explicitly select the intended versions with
+`--history $historyPin` and `--snapshot $snapshotPin`. It never selects by
+file age or fetches missing data.
+
+```powershell
+uv run --locked python -m trading.data.pilot_review reconcile $reportName --five-minute
+```
+
+After reconciliation, the tool builds bars in memory for each stock and
+session from 09:15 inclusive to 15:30 exclusive IST. It verifies all 375
+ordered minutes, checks every derived OHLCV against timestamped inputs
+and requires exact volume conservation for each session. No partial bars,
+overnight joins or after-close trades enter the 75 bars per session.
+The last window starts at 15:25. Excluded timestamps and volume categories
+must agree with the quality report. No candles or new archives are written.
+
+A complete batch yields 1,875 derived bars. The independent comparison count
+remains zero until separate five-minute data is supplied. The command returns
+REVIEW at best. Internal consistency cannot establish historical tick sizes,
+session eligibility, publication time or suitability for backtesting.
+
+Volume warnings compare adjacent regular minutes within the same instrument
+day. The larger volume must be at least ten times the smaller. Counts use
+the later minute's IST date and hour. Ratio bands start at 10, 25 and 100
+times. An immediate reversal counts the second of two consecutive warnings
+in opposite directions. These diagnostics must match the original warning
+timestamps. They neither identify a cause nor remove any minutes.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
