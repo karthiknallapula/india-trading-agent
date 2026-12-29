@@ -13,10 +13,7 @@ from .. import instrument_snapshots, private_store
 from . import public_file, review
 
 
-def fetch():
-    if sys.platform != "win32":
-        raise ValueError("Windows only")
-    private_store.directory(instrument_snapshots.STORE[0], create=True)
+def _download():
     child = subprocess.run(
         [sys.executable, "-I", "-S", str(Path(public_file.__file__).resolve())],
         stdin=subprocess.DEVNULL,
@@ -25,14 +22,14 @@ def fetch():
         timeout=45,
         check=True,
     )
-    raw = child.stdout
-    return instrument_snapshots.capture(raw, hashlib.sha256(raw).hexdigest(), datetime.now(UTC))
+    return child.stdout
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("fetch")
+    fetch = commands.add_parser("fetch", allow_abbrev=False)
+    fetch.add_argument("--summary-only", action="store_true", help="Omit the private snapshot pin")
     check = commands.add_parser("check", allow_abbrev=False)
     check.add_argument("snapshot")
     check.add_argument("--history")
@@ -41,11 +38,22 @@ def main():
     stage = "offline verification"
     try:
         if args.command == "fetch":
-            stage = "snapshot acquisition or storage"
-            pin = fetch()
+            stage = "Windows storage preflight"
+            if sys.platform != "win32":
+                raise ValueError("Windows only")
+            private_store.directory(instrument_snapshots.STORE[0], create=True)
+            stage = "public download"
+            raw = _download()
+            stage = "instrument file validation"
+            data = instrument_snapshots.encode_snapshot(
+                raw, hashlib.sha256(raw).hexdigest(), datetime.now(UTC)
+            )
+            stage = "snapshot storage"
+            pin = private_store.publish(data, *instrument_snapshots.STORE)
             stage = "snapshot verification"
             result = review(pin, datetime.now(UTC))
-            result["snapshot_pin"] = pin
+            if not args.summary_only:
+                result["snapshot_pin"] = pin
         else:
             result = review(
                 args.snapshot, datetime.now(UTC), history_pin=args.history, baseline=args.baseline
@@ -64,7 +72,7 @@ def main():
         zlib.error,
     ):
         print(
-            f"BLOCKED during {stage}. Check source, storage, pins and timestamps.",
+            f"BLOCKED during {stage}. No automatic retry.",
             file=sys.stderr,
         )
         return 2

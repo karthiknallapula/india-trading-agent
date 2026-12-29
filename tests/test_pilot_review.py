@@ -172,3 +172,38 @@ def test_fetch_preflight_and_timeout(monkeypatch, rows, capsys):
     assert cli.main() == 2
     child.assert_called_once()
     assert "private" not in capsys.readouterr().err
+
+
+def test_mixed_bundle_summary(monkeypatch, rows, capsys, tmp_path):
+    child = Mock()
+    child.return_value.stdout = pack([{"segment": "NCD_FO"}, *rows])
+    monkeypatch.setattr(cli.subprocess, "run", child)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["pilot_review", "fetch", "--summary-only"])
+    assert cli.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    (path,) = tmp_path.rglob("*.ita-instruments")
+    assert "snapshot_pin" not in result and path.stem not in str(result)
+    assert result["roster_matches"] == 5 and result["status"] == "REVIEW"
+    assert len(json.loads(path.read_bytes())["equities"]) == 5
+    child.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "stage", ["instrument file validation", "snapshot storage", "snapshot verification"]
+)
+def test_redacted_failure_stage(monkeypatch, rows, capsys, stage):
+    child = Mock()
+    child.return_value.stdout = pack(rows)
+    if stage == "instrument file validation":
+        child.return_value.stdout = pack([*rows, {"segment": "NCD_FO_other"}])
+    else:
+        method = "publish" if stage == "snapshot storage" else "read"
+        monkeypatch.setattr(cli.private_store, method, Mock(side_effect=OSError("sensitive")))
+    monkeypatch.setattr(cli.subprocess, "run", child)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["pilot_review", "fetch", "--summary-only"])
+    assert cli.main() == 2
+    output = capsys.readouterr()
+    assert stage in output.err and "sensitive" not in output.err and not output.out
+    child.assert_called_once()

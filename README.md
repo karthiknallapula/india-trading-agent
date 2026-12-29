@@ -373,6 +373,13 @@ uv run --locked python -m trading.data.pilot_review check $snapshotPin
 uv run --locked python -m trading.data.pilot_review check $snapshotPin --history $historyPin --baseline $old.quality.source_sha256
 ```
 
+For a shareable result use `fetch --summary-only` **instead of** plain
+`fetch`. Both modes read back and verify the saved file before reporting.
+The summary omits the pin, which remains available as the private filename
+without its extension. Failures identify the stage without exposing file
+contents or local paths. The NSE bundle includes NCD_FO rows. These remain
+in the original compressed file and are excluded from the equity index.
+
 Both check commands work offline. Use the snapshot pin from fetch, and
 optionally an existing private M2.4.9 history pin and the combined response
 digest from an earlier fixed pilot report. The tool verifies stored files,

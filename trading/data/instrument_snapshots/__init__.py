@@ -49,11 +49,12 @@ def _equities(raw):
     equities = {}
     symbols = set()
     for row in rows:
-        if (
-            not isinstance(row, dict)
-            or not isinstance(row.get("segment"), str)
-            or not row["segment"].startswith("NSE_")
-        ):
+        if not isinstance(row, dict) or not isinstance(row.get("segment"), str):
+            raise ValueError("Invalid instrument row")
+        # The public NSE bundle also carries currency derivatives outside NSE_*.
+        if row["segment"] == "NCD_FO":
+            continue
+        if not row["segment"].startswith("NSE_"):
             raise ValueError("Invalid instrument row")
         if row["segment"] != "NSE_EQ":
             continue
@@ -123,10 +124,14 @@ def _document(raw, observed_at):
     )
 
 
-def capture(raw: bytes, expected_sha256: str, observed_at: datetime) -> str:
+def encode_snapshot(raw: bytes, expected_sha256: str, observed_at: datetime) -> bytes:
     if hashlib.sha256(raw).hexdigest() != expected_sha256:
         raise ValueError("Source pin mismatch")
-    return private_store.publish(canonical_json(_document(raw, observed_at)), *STORE)
+    return canonical_json(_document(raw, observed_at))
+
+
+def capture(raw: bytes, expected_sha256: str, observed_at: datetime) -> str:
+    return private_store.publish(encode_snapshot(raw, expected_sha256, observed_at), *STORE)
 
 
 def verify(pin: str, as_of: datetime) -> dict:
