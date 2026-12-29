@@ -100,7 +100,7 @@ all five sessions for that stock with INVALID_RESPONSE. The other stocks
 still receive their own assessments. A transport failure or incomplete
 helper output produces no report. Never retry automatically.
 
-Keep all output private. Raw candles stay in memory. Digests alone cannot
+Keep all output private. By default raw candles stay in memory. Digests alone cannot
 reconstruct the data. The fixed grid checks connectivity and coverage only.
 Rights, provenance, dated instrument and calendar checks remain prerequisites
 for real-data ingestion. No account, portfolio, order, streaming or subscription
@@ -200,6 +200,55 @@ Exit 2 means BLOCKED. Exit 1 means all 25 slots have reference coverage
 and still require REVIEW. Neither result changes prior pilot evidence,
 verifies OHLC alignment, publishes a snapshot or authorizes trading.
 The synthetic archive checks remain separate.
+
+### M2.4.9 opt-in private history captures
+
+Plain `run` remains diagnostic only. Earlier digest-only reports cannot
+recreate provider bodies. For a separately authorized acquisition, use
+`run --retain-private` in place of `run` in the Windows procedure above.
+This makes the same five requests with the same reservation and deadlines.
+Use `forget` in a PowerShell `finally` block even if acquisition fails.
+Never retry automatically. No token or network is needed to verify a file.
+
+Only complete non-BLOCKED responses with the expected status/data/candles
+envelope can be retained. A diagnostic report can exist even when retention
+fails. Check for the printed private archive SHA-256 and retain that pin
+separately. An exit of 1 still means REVIEW. On the same trusted PC run
+
+```powershell
+uv run --locked python -m trading.data.connectivity verify --sha256 $pin
+```
+
+Verification exits 0 on a matching capture, 2 on failure. It checks the
+pinned bytes, replays decoding and the audit, and compares every derived
+field without printing candles. Use the original assessment code version
+when reproducing an old capture. A matching hash establishes integrity
+relative to the pin, not provider authenticity or historical availability.
+
+Each v1 file in `%LOCALAPPDATA%\IndiaTradingAgent\private-history` contains
+the exact five response bodies (base64), symbol and ISIN mappings, paths,
+body digests, UTC batch receipt bound, usage metadata, quality report and
+ordered regular one-minute OHLCV with decimal strings and UTC bar starts.
+After-close observations stay in raw bodies and audit findings only.
+Provider adjustments are preserved as received. Publication time is unknown.
+No capture is published to a research feed, replay or trading process.
+
+The SHA-256 filename identifies one immutable application version. A new
+receipt time or changed bytes produce a new version. A flushed temporary
+file is linked into place on local NTFS without replacing existing files.
+An interruption may leave a private `.ita-part` file. Verification ignores
+these. Filesystem owners can still edit or delete files. Keep the folder
+on a private encrypted volume with restricted user permissions and no sync.
+Base64 is reversible and the application adds no encryption. The path guard
+rejects UNC paths, links, junctions, common OneDrive paths and Git checkouts.
+It cannot detect every redirection, backup or synchronization service.
+Keep files and pins private, outside the repository and third-party tools.
+
+Offline tests use fabricated candles only.
+
+```powershell
+uv run --locked pytest -q tests/test_private_history.py tests/test_connectivity.py tests/test_pilot_quota.py -rs
+```
 
 ## M2.5.5 historical quality reports
 

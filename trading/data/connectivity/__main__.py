@@ -1,28 +1,22 @@
 """Run the authorized five-request Upstox pilot on Windows. No order or account routes."""
 
 import argparse
-import base64
-import hashlib
 import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from trading.domain.encoding import canonical_json
-from trading.domain.reference import IST
 
 from ..analytics_reader import __main__ as reader
-from ..history_quality import MINUTE, Audit, Finding, _audit_grid
-from ..quality_report import QualityReport, SessionReport
-from ..upstox_mock import InvalidResponse, Reply, _decode, _minutes
-from .scope import CLOSE, DAYS, OPEN
+from . import archive
+from .assessment import _batch
+from .assessment import report as report
 
-PILOT_EXCLUSION_END = time(15, 40)
 FAILURES = {
     10: "Use Windows with standard trust settings and no TLS debug overrides.",
     11: "Authorization denied. Check the Analytics Token locally.",
@@ -31,109 +25,6 @@ FAILURES = {
     14: "Pilot cooldown active. Wait 31 minutes from the previous attempt.",
     15: "Check the stored credential, local quota file and HTTPS connection.",
 }
-
-
-def _parse(body, symbol, cutoff):
-    reply = Reply(reader._path(symbol), 200, body, cutoff)
-    return _decode(
-        reply,
-        lambda data, at: _minutes(data, at, symbol, (DAYS[0], DAYS[-1]), audit_zero_volume=True),
-    )
-
-
-def report(payload: bytes, cutoff: datetime):
-    return _batch(payload, cutoff)[0]
-
-
-def _batch(payload: bytes, cutoff: datetime):
-    """The batch completion time is a conservative retrieval bound, never publication."""
-    if cutoff.utcoffset() is None or cutoff <= datetime.combine(DAYS[-1], CLOSE, IST):
-        raise ValueError("Invalid cutoff")
-    sessions = []
-    responses = []
-    digest = hashlib.sha256()
-    for symbol, line in zip(reader.SAMPLE, payload.splitlines(), strict=True):
-        name, encoded = line.split(b" ", 1)
-        if name != symbol.encode():
-            raise ValueError("Unexpected sample")
-        body = base64.b64decode(encoded, validate=True)
-        fingerprint = hashlib.sha256(body)
-        digest.update(fingerprint.digest())
-        reason = row_number = None
-        try:
-            rows = _parse(body, symbol, cutoff)
-        except InvalidResponse as failure:
-            rows = None
-            reason, row_number = failure.reason.name, failure.row
-        inside = outside = None
-        if rows is not None:
-            # Decoder timestamps have a fixed IST offset. Count only fully parsed bodies.
-            zero_times = [r.start.time() for r in rows if r.volume == 0]
-            inside = sum(OPEN <= t < CLOSE for t in zero_times)
-            outside = len(zero_times) - inside
-        responses.append(
-            dict(
-                instrument=symbol,
-                path=reader._path(symbol),
-                sha256=fingerprint.hexdigest(),
-                parse="INVALID_RESPONSE" if rows is None else "OK",
-                reason=reason,
-                row_number=row_number,
-                zero_volume_in_session=inside,
-                zero_volume_outside_session=outside,
-            )
-        )
-        for day in DAYS:
-            opening = datetime.combine(day, OPEN, IST).astimezone(UTC)
-            if rows is None:
-                # Keep the expected denominator without claiming individual slots were missing.
-                audit = Audit(
-                    symbol,
-                    day.isoformat(),
-                    cutoff,
-                    (1,),
-                    375,
-                    0,
-                    0,
-                    (Finding(opening, 375, "INVALID_RESPONSE"),),
-                    (),
-                )
-            else:
-                slots = tuple(opening + i * MINUTE for i in range(375))
-                # Only this fixed pilot separates the observed interval after close.
-                # All rows already passed structural and duplicate validation.
-                daily = []
-                excluded = []
-                for row in rows:
-                    if row.start.date() != day:
-                        continue
-                    if CLOSE <= row.start.time() < PILOT_EXCLUSION_END:
-                        volume = "ZERO_VOLUME" if row.volume == 0 else "POSITIVE_VOLUME"
-                        excluded.append(
-                            Finding(row.start.astimezone(UTC), 1, "AFTER_CLOSE_EXCLUDED", (volume,))
-                        )
-                    else:
-                        daily.append(row)
-                audit = _audit_grid(
-                    daily,
-                    symbol,
-                    day.isoformat(),
-                    opening,
-                    cutoff,
-                    (slots,),
-                    {(slot, 1) for slot in slots},
-                    (1,),
-                    None,
-                    None,
-                )
-                if excluded:
-                    audit = replace(audit, warnings=(*audit.warnings, *excluded))
-            key = reader._path(symbol) + "#" + day.isoformat()
-            sessions.append(SessionReport(day, 1, hashlib.sha256(key.encode()).hexdigest(), audit))
-    quality = QualityReport(
-        "upstox-history-v3", digest.hexdigest(), None, "upstox-connectivity", tuple(sessions)
-    )
-    return quality, responses
 
 
 def _save(quality, responses, cutoff):
@@ -164,14 +55,33 @@ def _save(quality, responses, cutoff):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["store", "forget", "run"])
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("command", choices=["store", "forget", "run", "verify"])
+    parser.add_argument("--retain-private", action="store_true")
+    parser.add_argument("--sha256")
     args = parser.parse_args()
+    if args.retain_private and args.command != "run":
+        parser.error("--retain-private is only for run")
+    if (args.sha256 is not None) != (args.command == "verify"):
+        parser.error("verify requires --sha256 and only verify accepts it")
     if sys.platform != "win32":
         parser.error("This helper requires a local Windows terminal.")
+    if args.command == "verify":
+        try:
+            status = archive.verify(args.sha256)
+        except (OSError, ValueError, ArithmeticError, RecursionError, KeyError, TypeError):
+            print(
+                "Private archive verification failed. Check the pin and local files.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        print("Private archive verified.", status, "No trading approval.")
+        return
     run = args.command == "run"
     command = "history" if run else args.command
     try:
+        if args.retain_private:
+            archive.directory(create=True)
         result = subprocess.run(
             [sys.executable, "-I", "-S", str(Path(reader.__file__).resolve()), command],
             stdin=subprocess.DEVNULL if run else None,
@@ -219,6 +129,16 @@ def main():
                 f"outside_session={item['zero_volume_outside_session']}"
             )
     print("Local evidence", filename)
+    if args.retain_private:
+        if quality.status == "BLOCKED":
+            print("Blocked batch. Only diagnostic evidence saved.")
+        else:
+            try:
+                pin = archive.store(result.stdout, cutoff)
+            except (OSError, ValueError, ArithmeticError, RecursionError):
+                print("Private archive failed. No automatic retry.", file=sys.stderr)
+                sys.exit(2)
+            print("Private archive SHA-256", pin)
     print("Assumed regular sessions. Dated tick checks unavailable. No trading approval.")
     sys.exit({"CLEAN": 0, "REVIEW": 1, "BLOCKED": 2}[quality.status])
 

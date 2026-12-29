@@ -33,3 +33,7 @@ Thumbs.db
 # Local simulator journal and independent venue database
 *.sqlite
 *.sqlite-*
+
+# Private offline history captures and staging files
+*.ita-history
+*.ita-part

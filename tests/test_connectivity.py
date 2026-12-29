@@ -16,6 +16,7 @@ import pytest
 
 from trading.data.analytics_reader import __main__ as reader
 from trading.data.connectivity import __main__ as pilot
+from trading.data.connectivity import assessment
 from trading.domain.reference import IST
 
 TOKEN = b"dummy-credential-for-tests"
@@ -24,16 +25,18 @@ AT = datetime(2026, 12, 19, tzinfo=UTC)
 
 def payload(count=375):
     rows = []
-    for day in pilot.DAYS:
-        opening = datetime.combine(day, pilot.time(9, 15), IST)
+    for day in assessment.DAYS:
+        opening = datetime.combine(day, assessment.time(9, 15), IST)
         for i in range(count):
-            rows.append([(opening + i * pilot.MINUTE).isoformat(), 100, 101, 99, 100, 400 + i, 0])
+            rows.append(
+                [(opening + i * assessment.MINUTE).isoformat(), 100, 101, 99, 100, 400 + i, 0]
+            )
     body = json.dumps({"status": "success", "data": {"candles": rows[::-1]}}).encode()
     return b"".join(s.encode() + b" " + base64.b64encode(body) + b"\n" for s in reader.SAMPLE)
 
 
 def test_complete_pilot():
-    report = pilot.report(payload(), AT)
+    report = assessment.report(payload(), AT)
     assert report.summary()["expected_minutes"] == report.summary()["valid_minutes"] == 9375
     assert report.status == "REVIEW"
     assert report.summary()["warnings"] == {"TICK_UNVERIFIED": 25}
@@ -43,7 +46,7 @@ def test_complete_pilot():
 
 
 def test_missing_slots():
-    report = pilot.report(payload(1), AT)
+    report = assessment.report(payload(1), AT)
     assert report.status == "BLOCKED"
     assert report.summary()["errors"] == {"MISSING": 9350}
 
@@ -51,12 +54,12 @@ def test_missing_slots():
 @pytest.mark.parametrize("bad", [b"", b"RELIANCE abcd", b"OTHER 123", payload(1).splitlines()[0]])
 def test_incomplete_response(bad):
     with pytest.raises(ValueError):
-        pilot.report(bad, AT)
+        assessment.report(bad, AT)
 
 
 def test_reject_unclosed_sample():
     with pytest.raises(ValueError):
-        pilot.report(payload(1), AT - timedelta(days=1))
+        assessment.report(payload(1), AT - timedelta(days=1))
 
 
 def test_fixed_routes():
@@ -219,7 +222,7 @@ def test_reader_tls_context():
     assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
 
 
-def run_offline(monkeypatch, root, data):
+def run_offline(monkeypatch, root, data, *flags):
     class Clock(datetime):
         @classmethod
         def now(cls, tz):
@@ -227,7 +230,7 @@ def run_offline(monkeypatch, root, data):
 
     monkeypatch.setattr(pilot, "datetime", Clock)
     monkeypatch.setenv("LOCALAPPDATA", str(root))
-    monkeypatch.setattr(pilot.sys, "argv", ["pilot", "run"])
+    monkeypatch.setattr(pilot.sys, "argv", ["pilot", "run", *flags])
     monkeypatch.setattr(pilot.sys, "platform", "win32")
     child = Mock(return_value=SimpleNamespace(returncode=0, stdout=data))
     monkeypatch.setattr(pilot.subprocess, "run", child)
@@ -322,8 +325,8 @@ def test_first_rejected_row(field, value, reason):
     data = json.loads(base64.b64decode(payload(1).splitlines()[0].split()[1]))
     data["data"]["candles"][1][field] = value
     data["data"]["candles"][2] = [TOKEN.decode()]
-    with pytest.raises(pilot.InvalidResponse) as exc:
-        pilot._parse(json.dumps(data).encode(), "INFY", AT)
+    with pytest.raises(assessment.InvalidResponse) as exc:
+        assessment._parse(json.dumps(data).encode(), "INFY", AT)
     assert exc.value.reason.name == reason and exc.value.row == 2
     assert str(exc.value) == "INVALID_RESPONSE" and exc.value.__context__ is None
 
@@ -341,8 +344,8 @@ def test_first_rejected_row(field, value, reason):
     ],
 )
 def test_response_diagnostics(body, reason):
-    with pytest.raises(pilot.InvalidResponse) as exc:
-        pilot._parse(body, "INFY", AT)
+    with pytest.raises(assessment.InvalidResponse) as exc:
+        assessment._parse(body, "INFY", AT)
     assert exc.value.reason.name == reason and exc.value.row is None
     assert str(exc.value) == "INVALID_RESPONSE" and exc.value.__context__ is None
 
@@ -395,14 +398,14 @@ def test_zero_volume_does_not_mask_duplicate_or_relax_default_decoder():
     doc = json.loads(base64.b64decode(payload(1).splitlines()[0].split()[1]))
     rows = doc["data"]["candles"]
     rows[1][5] = 0
-    for dates in (None, (pilot.DAYS[0], pilot.DAYS[-1])):
-        with pytest.raises(pilot.InvalidResponse) as exc:
-            pilot._minutes({"candles": [rows[1]]}, AT, "INFY", dates)
+    for dates in (None, (assessment.DAYS[0], assessment.DAYS[-1])):
+        with pytest.raises(assessment.InvalidResponse) as exc:
+            assessment._minutes({"candles": [rows[1]]}, AT, "INFY", dates)
         assert exc.value.reason.name == "ZERO_VOLUME"
     rows[2] = rows[1].copy()
     encoded = base64.b64encode(json.dumps(doc).encode())
     data = b"\n".join(s.encode() + b" " + encoded for s in reader.SAMPLE)
-    quality, responses = pilot._batch(data, AT)
+    quality, responses = assessment._batch(data, AT)
     assert quality.summary()["errors"] == {"INVALID_RESPONSE": 25}
     for item in responses:
         assert item["reason"] == "DUPLICATE_TIMESTAMP" and item["row_number"] == 3
@@ -419,8 +422,8 @@ def with_extra_rows(extra):
 def test_excluded_rows_are_auditable_but_never_counted(monkeypatch, tmp_path, capsys):
     extra = [
         [f"{day}T15:{minute}:00+05:30", 999, 999, 999, 999, int(minute == 30), 0]
-        for day in pilot.DAYS
-        for minute in range(30, 39 if day == pilot.DAYS[0] else 40)
+        for day in assessment.DAYS
+        for minute in range(30, 39 if day == assessment.DAYS[0] else 40)
     ]
     assert run_offline(monkeypatch, tmp_path, with_extra_rows(extra[::-1])) == 1
     [path] = tmp_path.rglob("pilot-*.json")
@@ -435,7 +438,7 @@ def test_excluded_rows_are_auditable_but_never_counted(monkeypatch, tmp_path, ca
     for session in doc["quality"]["sessions"]:
         excluded = [f for f in session["warnings"] if f["code"] == "AFTER_CLOSE_EXCLUDED"]
         day = session["trade_date"]
-        assert len(excluded) == (9 if day == pilot.DAYS[0].isoformat() else 10)
+        assert len(excluded) == (9 if day == assessment.DAYS[0].isoformat() else 10)
         for index, finding in enumerate(excluded):
             assert finding["start"] == f"{day}T10:0{index}:00+00:00"
             assert finding["fields"] == ["ZERO_VOLUME" if index else "POSITIVE_VOLUME"]
@@ -446,7 +449,7 @@ def test_excluded_rows_are_auditable_but_never_counted(monkeypatch, tmp_path, ca
 def test_exclusions_cannot_hide_bad_rows(invalid):
     row = ["2026-12-18T15:30:00+05:30", 100, 100, 100, 100, 0, 0]
     extra = [row, row] if invalid == "duplicate" else [row[:-1]]
-    quality, responses = pilot._batch(with_extra_rows(extra), AT)
+    quality, responses = assessment._batch(with_extra_rows(extra), AT)
     assert quality.summary()["errors"] == {"INVALID_RESPONSE": 25}
     reason = "DUPLICATE_TIMESTAMP" if invalid == "duplicate" else "ROW_SHAPE"
     assert all(item["reason"] == reason for item in responses)
