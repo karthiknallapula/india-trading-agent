@@ -395,6 +395,35 @@ Two retained captures are needed to identify candle changes with M2.4.11.
 Exit 0 means REVIEW only. Exit 2 means BLOCKED. Neither publishes a dataset,
 calls authenticated history, or enables trading.
 
+### M2.4.13 compare a private capture with a prior pilot report
+
+Use the original, unedited schema-4 report filename under
+`%LOCALAPPDATA%\IndiaTradingAgent`. Both commands run offline. If there
+is exactly one private instrument snapshot, its filename supplies the pin.
+Otherwise specify `--snapshot $snapshotPin` from a trusted local record.
+
+```powershell
+uv run --locked python -m trading.data.pilot_review reconcile $reportName
+uv run --locked python -m trading.data.pilot_review reconcile $reportName --history $historyPin
+```
+
+The first command checks the instrument roster and reconstructs a complete
+diagnostic report for the original five stocks and dates, including request
+identities, combined response digest, 25 sessions, 9,375 minutes and warning
+totals. It counts positive excluded minutes per session and by IST time.
+It cannot authenticate a locally rewritten report or recheck prior candles.
+Expect `history_checked=false` until a private capture is supplied.
+
+For one authorized Windows acquisition follow M2.4.9 with
+`run --retain-private`, preserving its printed pin privately and removing the
+credential in a finally block. Pass the pin to the second command. It verifies
+the entire later archive, compares body digests per stock and checks each
+excluded timestamp and volume category. Changed bytes block comparison even
+if coverage matches. A difference can reflect serialization alone. Use two
+retained captures for candle-level comparison. A matching digest with an
+inconsistent audit also blocks. Exit 0 means REVIEW and exit 2 means BLOCKED.
+Neither command retrieves data, exposes pins in its output or approves replay.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

@@ -1,16 +1,27 @@
 """Review the original five-stock pilot without publishing a dataset."""
 
+import hashlib
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 
 from .. import instrument_snapshots
 from ..analytics_reader import __main__ as reader
 from ..connectivity.archive import verified_batch
 from ..connectivity.scope import DAYS
+from .baseline import distribution, exclusions, load, single_snapshot
 
 
-def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=None):
+def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=None, report=None):
+    prior = None
+    if report is not None:
+        if baseline is not None:
+            raise ValueError("Choose one baseline")
+        prior = load(report, as_of)
+        snapshot_pin = snapshot_pin if snapshot_pin is not None else single_snapshot()
+        if history_pin is not None:
+            baseline = prior.quality.source_sha256
     if baseline is not None and (history_pin is None or not re.fullmatch("[a-f0-9]{64}", baseline)):
         raise ValueError("Expected a prior batch digest and history pin")
     snapshot = instrument_snapshots.verify(snapshot_pin, as_of)
@@ -40,8 +51,12 @@ def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=Non
         history_checked=False,
         findings=problems,
     )
+    if prior:
+        result["prior_report"] = dict(
+            valid_minutes=prior.quality.summary()["valid_minutes"], **distribution(prior.quality)
+        )
     if history_pin is not None:
-        received, quality, _ = verified_batch(history_pin)
+        received, quality, decoded = verified_batch(history_pin)
         if received > as_of:
             raise ValueError("Future receipt")
         summary = quality.summary()
@@ -54,16 +69,21 @@ def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=Non
             or summary["errors"]
         ):
             problems.append("INCOMPLETE_HISTORY")
-        excluded = Counter()
-        positive_per_session = Counter()
-        for session in quality.sessions:
-            positive = 0
-            for finding in session.audit.warnings:
-                if finding.code == "AFTER_CLOSE_EXCLUDED":
-                    (label,) = finding.fields
-                    excluded[label] += 1
-                    positive += int(label == "POSITIVE_VOLUME")
-            positive_per_session[str(positive)] += 1
+        if prior:
+            if received <= prior.received:
+                raise ValueError("History must follow the diagnostic report")
+            result["changed_responses"] = [
+                symbol
+                for symbol, digest in prior.hashes.items()
+                if hashlib.sha256(decoded[symbol][0]).hexdigest() != digest
+            ]
+            result["exclusions_match"] = exclusions(prior.quality) == exclusions(quality)
+            if not result["exclusions_match"]:
+                problems.append("EXCLUSIONS_CHANGED")
+            if baseline == quality.source_sha256 and prior.quality.sessions != tuple(
+                replace(s, audit=replace(s.audit, as_of=prior.received)) for s in quality.sessions
+            ):
+                problems.append("AUDIT_CHANGED")
         if baseline is not None and baseline != quality.source_sha256:
             problems.append("RESPONSE_BYTES_CHANGED")
         result.update(
@@ -72,8 +92,7 @@ def review(snapshot_pin: str, as_of: datetime, *, history_pin=None, baseline=Non
             <= received,
             baseline_match=None if baseline is None else baseline == quality.source_sha256,
             history=summary,
-            excluded_by_volume=dict(excluded),
-            sessions_by_positive_excluded_minutes=dict(positive_per_session),
+            **distribution(quality),
         )
     result["status"] = "BLOCKED" if problems else "REVIEW"
     return result
