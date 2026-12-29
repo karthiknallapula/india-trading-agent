@@ -1,13 +1,11 @@
 """Offline review of separately pinned reference evidence for the fixed history pilot."""
 
-import argparse
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from trading.domain.common import Model, SourceKind, UtcTimestamp
-from trading.domain.encoding import canonical_json
 from trading.domain.manifest import RightsStatus, SourceRecord
 from trading.domain.reference import (
     IST,
@@ -18,9 +16,9 @@ from trading.domain.reference import (
     SessionKind,
 )
 
-from .analytics_reader import __main__ as reader
-from .connectivity.scope import CLOSE, DAYS, OPEN
-from .storage import exact_price
+from ..analytics_reader import __main__ as reader
+from ..connectivity.scope import CLOSE, DAYS, OPEN
+from ..storage import exact_price
 
 
 class ReferenceBundle(Model):
@@ -90,7 +88,7 @@ def _regular_session(day, sessions, opening, closing):
     return None
 
 
-def review(directory: Path, expected_sha256: str) -> dict:
+def review(directory: Path, expected_sha256: str, *, reviewed_at: datetime) -> dict:
     """Check normalized records and bytes. No inference of publication from retrieval."""
     path = directory / "references.json"
     raw = path.read_bytes()
@@ -98,7 +96,11 @@ def review(directory: Path, expected_sha256: str) -> dict:
         raise ValueError("Unpinned bundle")
     json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     bundle = ReferenceBundle.model_validate_json(raw)
-    if bundle.as_of > datetime.now(UTC) or bundle.as_of < datetime.combine(DAYS[-1], CLOSE, IST):
+    if (
+        reviewed_at.utcoffset() is None
+        or bundle.as_of > reviewed_at
+        or bundle.as_of < datetime.combine(DAYS[-1], CLOSE, IST)
+    ):
         raise ValueError("Invalid review cutoff")
     sources = _verify_sources(bundle, directory)
     if len({s.session_id for s in bundle.sessions}) != len(bundle.sessions) or any(
@@ -171,20 +173,3 @@ def review(directory: Path, expected_sha256: str) -> dict:
         price_alignment="NOT_CHECKED",
         source_authenticity="NOT_CHECKED",
     )
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--sha256", required=True)
-    args = parser.parse_args()
-    try:
-        result = review(args.directory, args.sha256)
-    except (OSError, ValueError, ArithmeticError, RecursionError):
-        parser.exit(2, "BLOCKED: check bundle, pin, scope, rights and source files.\n")
-    print(canonical_json(result).decode(), end="")
-    return 2 if result["status"] == "BLOCKED" else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

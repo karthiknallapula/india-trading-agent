@@ -8,6 +8,9 @@ from datetime import UTC, datetime
 import pytest
 
 from trading.data import pilot_references as refs
+from trading.data.pilot_references import __main__ as cli
+
+REVIEWED_AT = datetime(2026, 12, 30, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -15,9 +18,9 @@ def bundle(tmp_path, monkeypatch):
     class Clock(datetime):
         @classmethod
         def now(cls, tz):
-            return datetime(2026, 12, 30, tzinfo=UTC)
+            return REVIEWED_AT
 
-    monkeypatch.setattr(refs, "datetime", Clock)
+    monkeypatch.setattr(cli, "datetime", Clock)
     sources = []
 
     def provenance(name):
@@ -81,7 +84,7 @@ def save(path, bundle):
 
 
 def check(path, bundle):
-    return refs.review(path, save(path, bundle))
+    return refs.review(path, save(path, bundle), reviewed_at=REVIEWED_AT)
 
 
 def test_pinned_review_tick_change(tmp_path, bundle, monkeypatch, capsys):
@@ -91,9 +94,9 @@ def test_pinned_review_tick_change(tmp_path, bundle, monkeypatch, capsys):
     first["effective_to"] = change
     pin = save(tmp_path, bundle)
     monkeypatch.setattr(sys, "argv", ["review", str(tmp_path), "--sha256", pin])
-    assert refs.main() == 1
+    assert cli.main() == 1
     report = json.loads(capsys.readouterr().out)
-    assert report == refs.review(tmp_path, pin)
+    assert report == refs.review(tmp_path, pin, reviewed_at=REVIEWED_AT)
     assert report["status"] == "REVIEW" and not report["findings"]
     assert report["expected"] == len(report["covered"]) == 25
     assert all(not row["retrieved_by_open"] for row in report["covered"])
@@ -211,7 +214,7 @@ def test_pin_and_duplicate_keys(tmp_path, bundle, monkeypatch, capsys):
     for digest in (pin, hashlib.sha256(raw).hexdigest()):
         monkeypatch.setattr(sys, "argv", ["review", str(tmp_path), "--sha256", digest])
         with pytest.raises(SystemExit) as exc:
-            refs.main()
+            cli.main()
         assert exc.value.code == 2
         output = capsys.readouterr()
         assert not output.out and "sensitive" not in output.err
@@ -231,5 +234,5 @@ def test_cli_missing_calendar_blocks(tmp_path, bundle, monkeypatch, capsys):
     bundle["sessions"].pop()
     pin = save(tmp_path, bundle)
     monkeypatch.setattr(sys, "argv", ["review", str(tmp_path), "--sha256", pin])
-    assert refs.main() == 2
+    assert cli.main() == 2
     assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
