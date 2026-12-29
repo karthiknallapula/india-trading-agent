@@ -10,7 +10,7 @@ from typing import Literal
 from trading.domain.common import Identifier, Model, Sha256, UtcTimestamp
 from trading.domain.manifest import SourceRecord
 
-from .. import pilot_references, pilot_review
+from .. import pilot_calendar, pilot_references, pilot_review
 from ..analytics_reader import __main__ as reader
 from ..connectivity import archive
 from ..connectivity.scope import DAYS
@@ -88,11 +88,13 @@ def review(
     covered = {}
     basis = {}
     gaps = Counter()
+    session_gaps = {day.isoformat() for day in DAYS}
     if directory is None:
         gaps.update(SESSION_UNVERIFIED=len(daily), INSTRUMENT_MISSING=len(daily))
     else:
         refs = pilot_references.review(directory, sha256, reviewed_at=reviewed_at)
         covered = {(r["symbol"], date.fromisoformat(r["day"])): r for r in refs["covered"]}
+        session_gaps = {f["day"] for f in refs["findings"] if f["code"] == "SESSION_UNVERIFIED"}
         codes = {"MISSING": "INSTRUMENT_MISSING", "AMBIGUOUS": "INSTRUMENT_AMBIGUOUS"}
         gaps.update(codes.get(f["code"], f["code"]) for f in refs["findings"])
         if basis_sha256 is not None:
@@ -126,6 +128,7 @@ def review(
         status="BLOCKED" if gaps or failures else "REVIEW",
         retrospective_only=True,
         source_authenticity="NOT_CHECKED",
+        calendar=pilot_calendar.compare(daily, reviewed_at, session_gaps),
         instrument_days=len(daily),
         regular_minutes=prior["history"]["valid_minutes"],
         excluded_minutes=excluded,

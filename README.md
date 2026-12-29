@@ -616,6 +616,39 @@ block alignment even when other days can be checked. Invalid inputs exit 2
 without a report. Full alignment returns REVIEW (exit 0), remains retrospective
 and grants no publication, backtesting or trading approval.
 
+### M2.4.19 retrospective NSE equity calendar
+
+The five dates from Monday 14 through Friday 18 December 2026 were
+scheduled for regular NSE capital market trading. The reviewed sources are
+
+- [CMTR/71775](https://nsearchives.nseindia.in/content/circulars/CMTR71775.pdf)
+  and the [CM trading holiday list](https://www.nseindia.in/api/holiday-master?type=trading).
+  Both list December 25 as the only December holiday.
+- [Equity hours](https://www.nseindia.in/static/market-data/market-timings),
+  [CMTR/77355](https://nsearchives.nseindia.in/content/circulars/CMTR77355.zip)
+  and [CMTR/77754](https://nsearchives.nseindia.in/content/circulars/CMTR77754.pdf).
+  Continuous trading runs from 09:15 until 15:30 IST. From December 7,
+  eligible securities have a separate closing auction from 15:30 to 15:40
+  with randomized order entry closure between 15:38 and 15:40.
+- [December 1–18 circular index](https://www.nseindia.in/api/circulars?fromDate=01-12-2026&toDate=18-12-2026).
+  No CM trading subject identified a schedule override for these dates.
+  Weekend mock sessions on December 12 and 19 fall outside the sample.
+  Subject review cannot rule out interruptions or establish auction eligibility.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_calendar
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName
+```
+
+The first prints the manually reviewed schedule and source hashes. Optional
+--evidence checks exact local copies named by the sources keys. Dynamic pages
+can change. A missing or changed copy exits 2. No source files are bundled.
+The second checks all 375 minute starts on each stock and date, separately
+reporting accepted M2.4.7 session records in calendar.dates. Earlier cutoffs
+cannot use the retrospective review. A matching schedule alone leaves
+SESSION_UNVERIFIED in place. Keep later rows excluded and never impute a
+missing 15:39 candle or infer its cause from timing alone.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

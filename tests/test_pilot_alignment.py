@@ -97,6 +97,7 @@ def test_no_evidence(local, monkeypatch, capsys):
     assert result["evidence_gaps"] == dict(
         SESSION_UNVERIFIED=25, INSTRUMENT_MISSING=25, BASIS_MISSING=25
     )
+    assert all(d["dated_session_record"] == "UNVERIFIED" for d in result["calendar"]["dates"])
     assert result["regular_minutes"] == 9375 and result["excluded_minutes"] == 245
     assert result["checked_prices"] == 0 and result["status"] == "BLOCKED"
     sys.argv.extend(["--directory", "private-path"])
@@ -120,6 +121,9 @@ def test_partial(local, tmp_path, dated_bundle, basis):
     basis["records"][1]["price_basis"] = "UNKNOWN"
     del basis["records"][2]
     result = run(local, tmp_path, dated_bundle, basis)
+    assert [r["dated_session_record"] for r in result["calendar"]["dates"]] == ["COVERED"] * 4 + [
+        "UNVERIFIED"
+    ]
     assert result["checked_days"] == 17 and result["status"] == "BLOCKED"
     assert result["evidence_gaps"] == dict(
         SESSION_UNVERIFIED=5, BASIS_UNKNOWN=1, BASIS_ADJUSTED=1, BASIS_MISSING=1
