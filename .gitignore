@@ -39,3 +39,5 @@ Thumbs.db
 *.ita-part
 *.ita-instruments
 NSE.json.gz
+*.ita-actions
+*.ita-actions.json

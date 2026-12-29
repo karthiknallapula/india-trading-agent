@@ -302,6 +302,61 @@ the M2.4.9 private storage controls and require the same private encrypted
 volume. Verification rebuilds the index and checks every byte against the
 pin. No integration with execution, backtesting or reference acceptance.
 
+### M2.4.11 offline corporate actions and candle revisions
+
+Use only local, private files for the fixed five-stock pilot. The tool has
+no network or credential operations. A pair of M2.4.9 archive pins is needed
+to compare history. Earlier diagnostic JSON reports have no candle bodies.
+
+To record an authorized [Corporate Actions API response](https://upstox.com/developer/api-documentation/get-corporate-actions),
+keep the original UTF-8 response body only, under a private name ending in
+`.ita-actions.json`. Never supply a request, headers or credentials.
+The response does not establish the ISIN. Check it independently against
+the original request before assigning it. In PowerShell set `$file` to the
+private path and `$isin` to the corresponding pilot ISIN.
+
+```powershell
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+$output = uv run --locked python -m trading.data.revisions capture $file --isin $isin --sha256 $hash
+if ($LASTEXITCODE -ne 0) { throw 'Action capture blocked' }
+$actionPin = ($output | ConvertFrom-Json).pin
+uv run --locked python -m trading.data.revisions verify $actionPin
+```
+
+Each observation retains the original response and normalized events under
+`%LOCALAPPDATA%\IndiaTradingAgent\private-actions` with M2.4.9 storage
+controls. Keep the pins separately. The input limit is 2 MB. Supply a
+success envelope with a data array of name, expiry_date (English day,
+abbreviated month and year), amount, ratio and event_details. Ratios are
+positive numeric pairs separated by a colon or null. Dates are ex-dates,
+never publication timestamps. Unknown kinds stay unresolved.
+
+With earlier and later pins of the corresponding type, run locally
+
+```powershell
+uv run --locked python -m trading.data.revisions events $oldActionPin $actionPin
+uv run --locked python -m trading.data.revisions history $oldHistoryPin $newHistoryPin --action $actionPin
+```
+
+Events compares observations for the same ISIN. An edited event appears
+as a removal and addition. History works without action evidence or with
+one `--action` per pilot ISIN. It rechecks both history pins and compares
+exact OHLCV values by minute. Raw byte changes alone can reflect ordering
+or formatting. Excluded minutes are counted separately. A share factor is
+reported only when all prices and volumes over the same timestamps scale
+inversely by one exact factor. It does not prove a split or bonus.
+
+The report lists events after each trading date through the later receipt
+date in IST. It flags events predating the first receipt day and whether
+the supplied evidence was available by the second capture. These are
+retrospective leads only. No price is adjusted or published. Missing event
+evidence cannot establish absence of corporate actions.
+
+Exit 2 means invalid inputs or BLOCKED. Changed regular bars and relevant
+demergers, rights or unknown events block reconciliation. Exit 0 means a
+completed REVIEW only, including comparisons with excluded-only changes.
+Keep outputs private. No outcome approves replay or trading.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
