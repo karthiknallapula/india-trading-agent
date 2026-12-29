@@ -357,6 +357,37 @@ demergers, rights or unknown events block reconciliation. Exit 0 means a
 completed REVIEW only, including comparisons with excluded-only changes.
 Keep outputs private. No outcome approves replay or trading.
 
+### M2.4.12 fixed pilot roster and private history review
+
+On a trusted Windows PC with permission to retain the public instrument file,
+run the first command once. It makes one unauthenticated HTTPS GET to
+[Upstox's NSE file](https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz)
+in a separate Python process, with a 45 second deadline, no redirects and
+no retries. It stores a private M2.4.10 observation under LOCALAPPDATA and
+prints a snapshot pin. Keep the pin and file private. The digest protects
+local integrity. It is computed on receipt and has no independent signature.
+
+```powershell
+uv run --locked python -m trading.data.pilot_review fetch
+uv run --locked python -m trading.data.pilot_review check $snapshotPin
+uv run --locked python -m trading.data.pilot_review check $snapshotPin --history $historyPin --baseline $old.quality.source_sha256
+```
+
+Both check commands work offline. Use the snapshot pin from fetch, and
+optionally an existing private M2.4.9 history pin and the combined response
+digest from an earlier fixed pilot report. The tool verifies stored files,
+checks the five NSE keys, symbols and unit lots, and counts current closing
+auction flags. A later observation cannot establish December tick sizes,
+auction eligibility or effective dates. Historical price alignment is unchecked.
+
+History review recomputes coverage and counts excluded minutes by volume.
+In sessions_by_positive_excluded_minutes each key is the number of positive
+excluded minutes in one instrument day and its value is the number of such
+days. A baseline mismatch blocks review even if only serialization changed.
+Two retained captures are needed to identify candle changes with M2.4.11.
+Exit 0 means REVIEW only. Exit 2 means BLOCKED. Neither publishes a dataset,
+calls authenticated history, or enables trading.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

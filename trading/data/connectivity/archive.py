@@ -70,7 +70,7 @@ def store(payload: bytes, cutoff: datetime) -> str:
     return private_store.publish(data, FOLDER, SUFFIX, MAX_CAPTURE)
 
 
-def verified_rows(pin):
+def verified_batch(pin):
     """Reconstruct every derived field from the original five body bytes."""
     data = private_store.read(pin, FOLDER, SUFFIX, MAX_CAPTURE)
     doc = json.loads(data)
@@ -84,6 +84,11 @@ def verified_rows(pin):
     quality, responses, decoded = assess(b"\n".join(lines), cutoff)
     if _encode(cutoff, quality, responses, decoded) != data:
         raise ValueError("Capture mismatch")
+    return cutoff, quality, decoded
+
+
+def verified_rows(pin):
+    cutoff, quality, decoded = verified_batch(pin)
     return cutoff, quality.status, decoded
 
 
