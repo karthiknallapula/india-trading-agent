@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -20,10 +20,8 @@ from ..analytics_reader import __main__ as reader
 from ..history_quality import MINUTE, Audit, Finding, _audit_grid
 from ..quality_report import QualityReport, SessionReport
 from ..upstox_mock import InvalidResponse, Reply, _decode, _minutes
+from .scope import CLOSE, DAYS, OPEN
 
-DAYS = tuple(date.fromisoformat(reader.FIRST) + timedelta(days=i) for i in range(5))
-OPEN = time(9, 15)
-CLOSE = time(15, 30)
 PILOT_EXCLUSION_END = time(15, 40)
 FAILURES = {
     10: "Use Windows with standard trust settings and no TLS debug overrides.",

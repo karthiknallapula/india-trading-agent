@@ -6,7 +6,7 @@ import sqlite3
 import ssl
 import sys
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.message import Message
 from io import BytesIO
 from types import SimpleNamespace
@@ -56,7 +56,7 @@ def test_incomplete_response(bad):
 
 def test_reject_unclosed_sample():
     with pytest.raises(ValueError):
-        pilot.report(payload(1), AT - pilot.timedelta(days=1))
+        pilot.report(payload(1), AT - timedelta(days=1))
 
 
 def test_fixed_routes():

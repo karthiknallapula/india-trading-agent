@@ -160,6 +160,47 @@ Malformed rows and duplicate timestamps still reject the whole response.
 Regular-minute checks, dated tick warnings and archive rules are unchanged.
 Schema 3 reports remain unchanged and cannot recover per-row volume labels.
 
+### M2.4.7 offline reference review
+
+Run this separately from the Windows reader. It needs no credentials or
+network access. Supply a private directory containing `references.json`
+and a nonempty file for each underlying source, named by its lowercase
+SHA-256 digest without an extension. Keep the directory outside Git.
+Use the exact bundle digest retained separately by the reviewer.
+
+```powershell
+uv run --locked python -m trading.data.pilot_references $directory --sha256 $reviewerPin
+```
+
+The input is UTF-8 JSON with four required fields. The fixture in
+`tests/test_pilot_references.py` shows the structure with invented values.
+
+- `as_of` is the timezone-aware review cutoff, from the final close to now.
+- `sources` lists permitted PUBLIC_REFERENCE SourceRecord objects, with a
+  distinct ID per source artifact, HTTPS origin, terms reference, retrieval
+  time and byte digest. Each normalized record's provenance uses that ID
+  for both source_id and artifact_id and the same kind and digest.
+- `sessions` contains MarketSession records with unique IDs. Each of the
+  five pilot dates must have one REGULAR continuous segment from 09:15
+  to 15:30 IST. A different calendar requires separate review.
+- `instruments` contains Instrument records for the pilot symbol/ISIN pairs.
+  Use the symbol as instrument_id, NSE CASH EQ, lot size 1, and a positive
+  decimal string for the rupee tick, exactly representable to four places.
+  Each session requires one ACTIVE record covering the entire session.
+  Effective intervals are half-open. Overlapping revisions block review.
+
+Use independently documented publication times for available_at. A reference
+must be available by the open and by retrieval. Retrieval must be no later
+than as_of. The report flags later collection with retrieved_by_open=false.
+This is retrospective reference coverage only. A later download cannot
+demonstrate historical possession. Check the source, rights, publication
+dates and transcription independently before relying on the records.
+
+Exit 2 means BLOCKED. Exit 1 means all 25 slots have reference coverage
+and still require REVIEW. Neither result changes prior pilot evidence,
+verifies OHLC alignment, publishes a snapshot or authorizes trading.
+The synthetic archive checks remain separate.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
