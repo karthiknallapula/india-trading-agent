@@ -27,6 +27,9 @@ def main():
             command.add_argument("--retain-private", action="store_true", required=True)
         if action == "compare":
             command.add_argument("--native")
+            command.add_argument(
+                "--after-close", action="store_true", help="Also reconcile excluded volumes offline"
+            )
     args = parser.parse_args()
     stage = "local pilot reconciliation"
     try:
@@ -76,7 +79,12 @@ def main():
                     (path,) = private_store.directory(STORE[0]).glob(f"*{STORE[1]}")
                     pin = path.stem
             stage = "native verification and comparison"
-            result = compare(pin, reference, datetime.now(UTC))
+            result = compare(
+                pin,
+                reference,
+                datetime.now(UTC),
+                after_close=args.action == "compare" and args.after_close,
+            )
     except InvalidResponse as exc:
         print(f"BLOCKED during {stage}. {exc.reason.name} row {exc.row}.", file=sys.stderr)
         return 2

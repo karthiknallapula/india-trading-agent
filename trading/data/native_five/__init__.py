@@ -20,6 +20,7 @@ from ..history_quality import MINUTE, OHLCV, ArchiveBar
 from ..pilot_review import review
 from ..pilot_review.aggregation import WIDTH, session_bars
 from ..upstox_mock import Reply, _decode, _minutes
+from .after_close import reconcile
 
 STORE = ("private-five", ".ita-five", 16_000_000)
 type Key = tuple[str, datetime]
@@ -31,6 +32,7 @@ class Reference:
     received: datetime
     bars: dict[Key, ArchiveBar]
     priority: frozenset[Key]
+    excluded_minutes: dict[Key, int]
 
 
 def prepare(report, as_of, history=None, snapshot=None):
@@ -50,14 +52,18 @@ def prepare(report, as_of, history=None, snapshot=None):
     )
     received, _, decoded = archive.verified_batch(history)
     bars = {}
+    excluded = {}
     for symbol, (_, rows) in decoded.items():
+        for row in rows:
+            if CLOSE <= row.start.time() < PILOT_EXCLUSION_END:
+                excluded[symbol, row.start] = row.volume
         regular = (row for row in rows if OPEN <= row.start.time() < CLOSE)
         for day, group in groupby(regular, key=lambda r: r.start.date()):
             for bar in session_bars(symbol, day, list(group), received):
                 bars[symbol, bar.start] = bar
     if len(bars) != 1875 or not priority.issubset(bars):
         raise ValueError("Unexpected reference coverage")
-    return Reference(history, received, bars, priority)
+    return Reference(history, received, bars, priority, excluded)
 
 
 def _parse(symbol, body, received):
@@ -84,7 +90,7 @@ def _batch(payload, reference, received):
         raise ValueError("Native batch must be later")
     responses = []
     regular = {}
-    excluded = Counter()
+    excluded = {}
     for symbol, line in zip(reader.SAMPLE, payload.splitlines(), strict=True):
         name, encoded = line.split(b" ", 1)
         if name != reader._path(symbol, WIDTH).encode() or len(encoded) > 4 * (
@@ -94,7 +100,7 @@ def _batch(payload, reference, received):
         body = base64.b64decode(encoded, validate=True)
         for row in _parse(symbol, body, received):
             if row.start.time() >= CLOSE:
-                excluded["positive" if row.volume else "zero"] += 1
+                excluded[symbol, row.start] = row.volume
             else:
                 regular[symbol, row.start] = row
         responses.append(
@@ -117,7 +123,7 @@ def _batch(payload, reference, received):
             responses=responses,
         )
     )
-    return data, regular, dict(excluded)
+    return data, regular, excluded
 
 
 def store(payload, reference, received):
@@ -171,7 +177,9 @@ def _compare(reference, regular, excluded):
         missing=counts["missing"],
         mismatched=counts["mismatch"],
         field_mismatches=dict(fields),
-        native_after_close_excluded=excluded,
+        native_after_close_excluded=dict(
+            Counter("positive" if v else "zero" for v in excluded.values())
+        ),
         priority_windows=priority,
         first_differences=examples,
         independent_bars_compared=0,
@@ -179,7 +187,7 @@ def _compare(reference, regular, excluded):
     )
 
 
-def compare(pin, reference, as_of):
+def compare(pin, reference, as_of, *, after_close=False):
     data = private_store.read(pin, *STORE)
     doc = json.loads(data)
     received = datetime.fromisoformat(doc["batch_received_utc"])
@@ -192,4 +200,10 @@ def compare(pin, reference, as_of):
     rebuilt, regular, excluded = _batch(payload, reference, received)
     if rebuilt != data:
         raise ValueError("Native archive mismatch")
-    return _compare(reference, regular, excluded)
+    result = _compare(reference, regular, excluded)
+    if after_close:
+        result["regular_status"] = result["status"]
+        result["after_close"] = reconcile(reference.excluded_minutes, excluded)
+        if result["after_close"]["status"] == "BLOCKED":
+            result["status"] = "BLOCKED"
+    return result

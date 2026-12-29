@@ -538,6 +538,44 @@ REVIEW (exit 0). Differences may reflect revisions between retrievals.
 Both intervals share one provider. No independent-source validation,
 historical tick verification, publication or trading approval is implied.
 
+### M2.4.17 offline after-close volume reconciliation
+
+Use the original report filename and both retained archives. The new flag
+is available only on the offline compare command. The M2.4.16 pin selection
+rules still apply. No credential, download or new archive is needed.
+
+```powershell
+uv run --locked --offline python -m trading.data.native_five compare $reportName --after-close
+```
+
+The regular OHLCV comparison runs unchanged. Its result is in
+`regular_status`. The separate `after_close` result checks the observed
+15:30–15:35 and 15:35–15:40 IST windows (end excluded) for each of 25
+instrument days. These 250 candidate minute slots and 50 five-minute slots
+are a diagnostic grid. They do not establish exchange eligibility or imply
+that a provider must emit a candle at each minute.
+
+For each window, compare the integer sum of observed minute volumes to the
+native five-minute volume. Also compare each instrument day's two-window
+total. Opposite differences cannot cancel out the window checks. A reported
+zero counts as an observation. Missing minutes remain absent.
+
+| Outcome | Meaning |
+|---|---|
+| match | Complete coverage with equal volume |
+| partial_equal | Observed volume equals native volume despite incomplete minute coverage |
+| partial_below / partial_above | Incomplete minute sum below / above native volume |
+| mismatch | Complete coverage with unequal volume |
+| no_minutes | No minute observations for a present native interval |
+| missing_native | Native comparison unavailable, including an incomplete native day |
+
+Only match and partial_equal allow REVIEW. Other outcomes block comparison
+(exit 2) until investigated. A partial sum below native volume is inconclusive.
+The report lists all incomplete or differing windows without raw volume,
+and counts gaps directly following a positive minute within the same stock
+and session. This timing alone does not explain a gap. No missing values
+are filled. No excluded rows enter regular bars or trading decisions.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

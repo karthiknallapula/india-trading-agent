@@ -42,7 +42,7 @@ def inputs():
     return b"\n".join(output)
 
 
-def payload(edit=None):
+def payload(edit=None, *, after_close_volume=999):
     lines = []
     for n, symbol in enumerate(reader.SAMPLE):
         rows = []
@@ -53,7 +53,7 @@ def payload(edit=None):
                 if n < 3 and day == DAYS[n] and i in (10, 180):
                     volume += 123456 - (401 + i)
                 rows.append([(opening + i * MINUTE).isoformat(), 100, 101, 99, 100, volume, 0])
-            for i, v in ((375, 0), (380, 999)):
+            for i, v in ((375, 0), (380, after_close_volume)):
                 rows.append([(opening + i * MINUTE).isoformat(), 888, 888, 888, 888, v, 0])
         if edit and n == 0:
             edit(rows)
