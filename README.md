@@ -576,6 +576,46 @@ and counts gaps directly following a positive minute within the same stock
 and session. This timing alone does not explain a gap. No missing values
 are filled. No excluded rows enter regular bars or trading decisions.
 
+### M2.4.18 offline historical tick alignment
+
+Use the original diagnostic report filename and retained one-minute capture.
+No token, broker request or native five-minute capture is needed.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --directory $privateDir --sha256 $referencePin --basis-sha256 $basisPin
+```
+
+The first command inventories missing evidence. It returns JSON and exit 2
+when historical alignment is blocked. If the store contains multiple captures,
+select the archive and instrument observation with --history and --snapshot
+using their SHA-256 pins. The observation checks roster identity only.
+The original report and retained history must reconcile before any tick check.
+
+Keep evidence outside the checkout and cloud sync. Supply the M2.4.7
+references.json and its pin to inspect dated calendar and instrument coverage.
+For price checks, also supply the separate SHA-256 of price_basis.json in
+that directory. Its schema is BasisBundle in trading/data/pilot_alignment.
+Use these fields:
+
+- as_of is an aware review timestamp at or after both history receipt and
+  the reference cutoff. history_sha256 pins the entire .ita-history file.
+  references_sha256 pins references.json. Set tick_unit to INR only after
+  verifying the tick amounts in references.json are normalized to rupees.
+- sources uses the M2.4.7 permitted public source records and digest-named
+  evidence files. Each records entry contains symbol, isin, day (YYYY-MM-DD),
+  source_id and price_basis (RAW, ADJUSTED or UNKNOWN). Use RAW only with
+  evidence supporting unadjusted prices for that specific capture and date.
+  Same-provider agreement alone cannot establish this. Reviewers must check
+  source authenticity, units and interpretation themselves.
+
+Gap counts overlap by instrument day. Only covered RAW days enter exact
+OHLC divisibility checks. Excluded minutes never enter them. The report counts
+late reference retrievals separately. Missing evidence or off-tick fields
+block alignment even when other days can be checked. Invalid inputs exit 2
+without a report. Full alignment returns REVIEW (exit 0), remains retrospective
+and grants no publication, backtesting or trading approval.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

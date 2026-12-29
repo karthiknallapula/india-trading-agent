@@ -1,0 +1,190 @@
+"""Offline synthetic history and deliberately invented price basis evidence."""
+
+import hashlib
+import json
+import sys
+
+import pytest
+from test_connectivity import AT
+from test_instrument_snapshots import capture, equity
+from test_pilot_reconciliation import LATER, batch
+from test_pilot_references import REVIEWED_AT, make_bundle, save
+
+from trading.data import pilot_alignment as alignment
+from trading.data.analytics_reader import __main__ as reader
+from trading.data.connectivity import __main__ as pilot
+from trading.data.connectivity import archive
+from trading.data.connectivity.scope import DAYS
+from trading.data.pilot_alignment import __main__ as cli
+
+
+@pytest.fixture(scope="module")
+def retained(tmp_path_factory):
+    root = tmp_path_factory.mktemp("retained")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("LOCALAPPDATA", str(root))
+        capture([equity(s, i) for s, i in reader.SAMPLE.items()], AT)
+        name = pilot._save(*pilot._batch(batch(), AT), AT)
+        pin = archive.store(batch(), LATER)
+    return root, name, pin
+
+
+@pytest.fixture
+def local(retained, monkeypatch):
+    root, name, pin = retained
+    monkeypatch.setenv("LOCALAPPDATA", str(root))
+    return name, pin
+
+
+@pytest.fixture
+def dated_bundle(tmp_path):
+    return make_bundle(tmp_path)
+
+
+@pytest.fixture
+def basis(tmp_path, dated_bundle):
+    raw = b"Invented price basis"
+    digest = hashlib.sha256(raw).hexdigest()
+    (tmp_path / digest).write_bytes(raw)
+    return dict(
+        as_of=dated_bundle["as_of"],
+        history_sha256="a" * 64,
+        references_sha256="b" * 64,
+        tick_unit="INR",
+        sources=[dict(dated_bundle["sources"][0], source_id="basis", source_sha256=digest)],
+        records=[
+            dict(symbol=s, isin=i, day=str(day), price_basis="RAW", source_id="basis")
+            for s, i in reader.SAMPLE.items()
+            for day in DAYS
+        ],
+    )
+
+
+def write_basis(path, doc):
+    raw = json.dumps(doc).encode()
+    (path / "price_basis.json").write_bytes(raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def run(local, path, refs, basis=None):
+    name, pin = local
+    digest = save(path, refs)
+    if basis is not None:
+        basis.update(history_sha256=pin, references_sha256=digest)
+    return alignment.review(
+        name,
+        REVIEWED_AT,
+        directory=path,
+        sha256=digest,
+        basis_sha256=write_basis(path, basis) if basis else None,
+    )
+
+
+def test_no_evidence(local, monkeypatch, capsys):
+    name, pin = local
+    monkeypatch.setattr(sys, "argv", ["check", name])
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return REVIEWED_AT
+
+    monkeypatch.setattr(cli, "datetime", Clock)
+    assert cli.main() == 2
+    output = capsys.readouterr().out
+    assert name not in output and pin not in output
+    result = json.loads(output)
+    assert result["evidence_gaps"] == dict(
+        SESSION_UNVERIFIED=25, INSTRUMENT_MISSING=25, BASIS_MISSING=25
+    )
+    assert result["regular_minutes"] == 9375 and result["excluded_minutes"] == 245
+    assert result["checked_prices"] == 0 and result["status"] == "BLOCKED"
+    sys.argv.extend(["--directory", "private-path"])
+    with pytest.raises(SystemExit, match="2"):
+        cli.main()
+    assert "private-path" not in capsys.readouterr().err
+
+
+def test_late_references(local, tmp_path, dated_bundle, basis):
+    result = run(local, tmp_path, dated_bundle)
+    assert result["checked_days"] == 0 and result["evidence_gaps"] == {"BASIS_MISSING": 25}
+    result = run(local, tmp_path, dated_bundle, basis)
+    assert result["status"] == "REVIEW" and result["retrospective_only"]
+    assert result["references_retrieved_after_open"] == 25
+    assert result["checked_prices"] == 37500 and not result["off_tick"]
+
+
+def test_partial(local, tmp_path, dated_bundle, basis):
+    dated_bundle["sessions"].pop()
+    basis["records"][0]["price_basis"] = "ADJUSTED"
+    basis["records"][1]["price_basis"] = "UNKNOWN"
+    del basis["records"][2]
+    result = run(local, tmp_path, dated_bundle, basis)
+    assert result["checked_days"] == 17 and result["status"] == "BLOCKED"
+    assert result["evidence_gaps"] == dict(
+        SESSION_UNVERIFIED=5, BASIS_UNKNOWN=1, BASIS_ADJUSTED=1, BASIS_MISSING=1
+    )
+
+
+def test_tick_revision(local, tmp_path, dated_bundle, basis):
+    inst = dated_bundle["instruments"][0]
+    boundary = dated_bundle["sessions"][-1]["open_at"]
+    dated_bundle["instruments"].append(dict(inst, effective_from=boundary, tick_size="0.08"))
+    inst["effective_to"] = boundary
+    result = run(local, tmp_path, dated_bundle, basis)
+    assert result["status"] == "BLOCKED"
+    assert result["off_tick"] == {"high": 375, "low": 375}
+    assert result["failures"] == [
+        dict(symbol=inst["symbol"], day=str(DAYS[-1]), off_tick=result["off_tick"])
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "history",
+        "references",
+        "late",
+        "early",
+        "unit",
+        "duplicate",
+        "isin",
+        "day",
+        "source",
+        "tamper",
+        "pin",
+        "rights",
+    ],
+)
+def test_invalid_basis(change, basis, tmp_path):
+    refs = dict(bundle_sha256=basis["references_sha256"], as_of=basis["as_of"])
+    history = basis["history_sha256"]
+    row = basis["records"][0]
+    match change:
+        case "history":
+            history = "c" * 64
+        case "references":
+            refs["bundle_sha256"] = "c" * 64
+        case "late":
+            basis["as_of"] = "2027-01-01T00:00:00Z"
+        case "early":
+            basis["as_of"] = "2026-12-28T12:00:00Z"
+        case "unit":
+            basis["tick_unit"] = "paise"
+        case "duplicate":
+            basis["records"].append(row)
+        case "isin":
+            row["isin"] = "bad"
+        case "day":
+            row["day"] = "2026-12-29"
+        case "source":
+            row["source_id"] = "unknown"
+        case "tamper":
+            (tmp_path / basis["sources"][0]["source_sha256"]).write_bytes(b"changed")
+        case "rights":
+            basis["sources"][0]["rights_status"] = "UNKNOWN"
+    digest = write_basis(tmp_path, basis)
+    with pytest.raises(ValueError):
+        alignment._basis(
+            tmp_path, "d" * 64 if change == "pin" else digest, history, refs, LATER, REVIEWED_AT
+        )

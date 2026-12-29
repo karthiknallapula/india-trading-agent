@@ -84,7 +84,7 @@ def _moves(rows):
         previous_direction = direction
 
 
-def summarize(received, quality, decoded, *, investigate=False):
+def regular_sessions(quality, decoded):
     if set(decoded) != set(reader.SAMPLE):
         raise ValueError("Unexpected roster")
     daily = defaultdict(list)
@@ -106,6 +106,11 @@ def summarize(received, quality, decoded, *, investigate=False):
     if outside != exclusions(quality):
         raise ValueError("Exclusion mismatch")
 
+    return daily, len(outside)
+
+
+def summarize(received, quality, decoded, *, investigate=False):
+    daily, excluded = regular_sessions(quality, decoded)
     flagged = Counter(
         (s.audit.instrument_id, f.start)
         for s in quality.sessions
@@ -142,7 +147,7 @@ def summarize(received, quality, decoded, *, investigate=False):
     result = dict(
         sessions=len(daily),
         regular_minutes=minutes,
-        excluded_minutes=len(outside),
+        excluded_minutes=excluded,
         five_minute_bars=bars,
         bars_per_session=bars // len(daily),
         ohlcv_checked=True,

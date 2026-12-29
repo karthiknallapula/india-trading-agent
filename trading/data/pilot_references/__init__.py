@@ -35,9 +35,8 @@ def _unique(pairs):
     return result
 
 
-def _verify_sources(bundle, directory):
+def verified_sources(bundle, directory):
     sources = {}
-    used = set()
     for src in bundle.sources:
         if (
             src.source_id in sources
@@ -54,6 +53,12 @@ def _verify_sources(bundle, directory):
                 raise ValueError("Evidence mismatch")
         sources[src.source_id] = src
 
+    return sources
+
+
+def _verify_sources(bundle, directory):
+    sources = verified_sources(bundle, directory)
+    used = set()
     for record in (*bundle.sessions, *bundle.instruments):
         prov = record.provenance
         src = sources.get(prov.source_id)

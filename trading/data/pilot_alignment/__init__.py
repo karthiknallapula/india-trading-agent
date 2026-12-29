@@ -1,0 +1,140 @@
+"""Retrospective tick checks for reconciled regular minutes only."""
+
+import hashlib
+import json
+from collections import Counter
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+
+from trading.domain.common import Identifier, Model, Sha256, UtcTimestamp
+from trading.domain.manifest import SourceRecord
+
+from .. import pilot_references, pilot_review
+from ..analytics_reader import __main__ as reader
+from ..connectivity import archive
+from ..connectivity.scope import DAYS
+from ..history_quality import OHLCV
+from ..pilot_review.aggregation import regular_sessions
+from ..validation import _on_tick
+
+
+class BasisRecord(Model):
+    symbol: Identifier
+    isin: Identifier
+    day: date
+    price_basis: Literal["RAW", "ADJUSTED", "UNKNOWN"]
+    source_id: Identifier
+
+
+class BasisBundle(Model):
+    as_of: UtcTimestamp
+    history_sha256: Sha256
+    references_sha256: Sha256
+    tick_unit: Literal["INR"]
+    sources: tuple[SourceRecord, ...]
+    records: tuple[BasisRecord, ...]
+
+
+def _basis(directory, pin, history, references, received, reviewed_at):
+    path = directory / "price_basis.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Missing basis")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("Unpinned basis")
+    json.loads(raw.decode("utf-8"), object_pairs_hook=pilot_references._unique)
+    bundle = BasisBundle.model_validate_json(raw)
+    if (
+        bundle.history_sha256 != history
+        or bundle.references_sha256 != references["bundle_sha256"]
+        or not max(received, datetime.fromisoformat(references["as_of"]))
+        <= bundle.as_of
+        <= reviewed_at
+    ):
+        raise ValueError("Basis scope or cutoff mismatch")
+    sources = pilot_references.verified_sources(bundle, directory)
+    if {r.source_id for r in bundle.records} != sources.keys():
+        raise ValueError("Invalid basis sources")
+    result = {}
+    for row in bundle.records:
+        key = row.symbol, row.day
+        if key in result or row.day not in DAYS or reader.SAMPLE.get(row.symbol) != row.isin:
+            raise ValueError("Invalid basis identity")
+        result[key] = row.price_basis
+    return result
+
+
+def review(
+    report,
+    reviewed_at,
+    *,
+    history=None,
+    snapshot=None,
+    directory=None,
+    sha256=None,
+    basis_sha256=None,
+):
+    if (directory is None) != (sha256 is None) or (basis_sha256 is not None and directory is None):
+        raise ValueError("Incomplete reference selection")
+    if history is None:
+        (path,) = archive.directory().glob(f"*{archive.SUFFIX}")
+        history = path.stem
+    prior = pilot_review.review(snapshot, reviewed_at, history_pin=history, report=report)
+    if prior["status"] != "REVIEW" or not prior["baseline_match"]:
+        raise ValueError("Unreconciled history")
+    received, quality, decoded = archive.verified_batch(history)
+    daily, excluded = regular_sessions(quality, decoded)
+    covered = {}
+    basis = {}
+    gaps = Counter()
+    if directory is None:
+        gaps.update(SESSION_UNVERIFIED=len(daily), INSTRUMENT_MISSING=len(daily))
+    else:
+        refs = pilot_references.review(directory, sha256, reviewed_at=reviewed_at)
+        covered = {(r["symbol"], date.fromisoformat(r["day"])): r for r in refs["covered"]}
+        codes = {"MISSING": "INSTRUMENT_MISSING", "AMBIGUOUS": "INSTRUMENT_AMBIGUOUS"}
+        gaps.update(codes.get(f["code"], f["code"]) for f in refs["findings"])
+        if basis_sha256 is not None:
+            basis = _basis(directory, basis_sha256, history, refs, received, reviewed_at)
+
+    fields = Counter()
+    failures = []
+    checked = minutes = 0
+    for key, rows in sorted(daily.items()):
+        kind = basis.get(key, "MISSING")
+        if kind != "RAW":
+            gaps[f"BASIS_{kind}"] += 1
+            continue
+        if key not in covered:
+            continue
+        tick = Decimal(covered[key]["tick_size"])
+        checked += 1
+        minutes += len(rows)
+        counts = Counter(
+            field
+            for row in rows
+            for field, price in zip(OHLCV[:4], row.prices, strict=True)
+            if not _on_tick(price, tick)
+        )
+        if counts:
+            fields.update(counts)
+            failures.append(dict(symbol=key[0], day=key[1].isoformat(), off_tick=dict(counts)))
+    return dict(
+        schema_version=1,
+        scope="upstox-pilot-alignment",
+        status="BLOCKED" if gaps or failures else "REVIEW",
+        retrospective_only=True,
+        source_authenticity="NOT_CHECKED",
+        instrument_days=len(daily),
+        regular_minutes=prior["history"]["valid_minutes"],
+        excluded_minutes=excluded,
+        reference_days=len(covered),
+        references_retrieved_after_open=sum(not r["retrieved_by_open"] for r in covered.values()),
+        evidence_gaps=dict(gaps),
+        checked_days=checked,
+        checked_minutes=minutes,
+        checked_prices=minutes * 4,
+        off_tick=dict(fields),
+        failures=failures,
+    )

@@ -42,3 +42,5 @@ NSE.json.gz
 *.ita-actions
 *.ita-actions.json
 *.ita-five
+references.json
+price_basis.json

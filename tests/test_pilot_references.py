@@ -21,6 +21,10 @@ def bundle(tmp_path, monkeypatch):
             return REVIEWED_AT
 
     monkeypatch.setattr(cli, "datetime", Clock)
+    return make_bundle(tmp_path)
+
+
+def make_bundle(tmp_path):
     sources = []
 
     def provenance(name):
