@@ -10,6 +10,7 @@ from ..analytics_reader import __main__ as reader
 from ..connectivity.assessment import PILOT_EXCLUSION_END
 from ..connectivity.scope import CLOSE, DAYS, OPEN
 from ..history_quality import MINUTE, ArchiveBar, _audit_grid
+from . import extremes
 from .baseline import exclusions
 
 WIDTH = 5
@@ -83,7 +84,7 @@ def _moves(rows):
         previous_direction = direction
 
 
-def summarize(received, quality, decoded):
+def summarize(received, quality, decoded, *, investigate=False):
     if set(decoded) != set(reader.SAMPLE):
         raise ValueError("Unexpected roster")
     daily = defaultdict(list)
@@ -114,13 +115,19 @@ def summarize(received, quality, decoded):
     observed = Counter()
     by_symbol, by_date, by_hour = Counter(), Counter(), Counter()
     directions, magnitudes = Counter(), Counter()
+    sessions = []
     reversals = affected = bars = minutes = 0
     for symbol in reader.SAMPLE:
         for day in DAYS:
             rows = daily[symbol, day]
-            bars += len(session_bars(symbol, day, rows, received))
+            derived = session_bars(symbol, day, rows, received)
+            bars += len(derived)
             minutes += len(rows)
             moves = list(_moves(rows))
+            if investigate:
+                detail = extremes.investigate(rows, derived, moves)
+                if detail:
+                    sessions.append(detail)
             affected += bool(moves)
             for stamp, direction, bucket, reversal in moves:
                 observed[symbol, stamp.astimezone(UTC)] += 1
@@ -132,7 +139,7 @@ def summarize(received, quality, decoded):
                 reversals += reversal
     if observed != flagged:
         raise ValueError("Volume warning mismatch")
-    return dict(
+    result = dict(
         sessions=len(daily),
         regular_minutes=minutes,
         excluded_minutes=len(outside),
@@ -152,3 +159,6 @@ def summarize(received, quality, decoded):
             immediate_reversals=reversals,
         ),
     )
+    if investigate:
+        result["extremes"] = extremes.report(sessions, magnitudes["100x_or_more"])
+    return result

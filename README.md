@@ -456,6 +456,41 @@ times. An immediate reversal counts the second of two consecutive warnings
 in opposite directions. These diagnostics must match the original warning
 timestamps. They neither identify a cause nor remove any minutes.
 
+### M2.4.15 offline review of extreme volume changes
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_review reconcile $reportName --extremes
+```
+
+This includes the M2.4.14 checks and accepts the same optional pins.
+Inspect `aggregation.extremes`. The report groups consecutive 10× warnings
+that share a minute within one stock and session. It keeps groups containing
+at least one 100× pair and checks the pair timestamps against the minutes.
+A single spike can produce two extreme pairs. Each pair reports the later
+IST minute, volume direction, the whole-number part of the larger/smaller
+volume ratio and signed close-to-close changes for both minutes in basis
+points (null at the open).
+
+For context the reference is the median volume of the five regular minutes
+immediately before the group's first endpoint. HIGH means at least 10× the
+reference and LOW means at most one tenth. BETWEEN covers the rest.
+ISOLATED, TWO_MINUTE and SUSTAINED describe contiguous runs at that level
+lasting one, two or at least three minutes. BOUNDARY marks short runs cut
+off by a session edge. UNKNOWN means insufficient context. The next three
+minutes after the group are summarized against the same reference. MIXED
+means their levels differ. These are retrospective descriptions. They use
+later observations and must never enter strategy inputs.
+
+Each affected five-minute window appears once per instrument day. The report
+shows volume as a percentage of the preceding three complete bars' mean
+(null during warmup), and the fraction of window volume contributed by
+distinct extreme pair endpoints in basis points (10,000 means all volume).
+These are rounded to the nearest integer with ties to even. Three bars is
+an illustrative lookback. No trading signal is evaluated. The windows are
+candidates for independent comparison. No market data is fetched, altered,
+removed or exported. Output contains derived diagnostics and timestamps
+without raw volumes, prices, credentials or archive pins.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

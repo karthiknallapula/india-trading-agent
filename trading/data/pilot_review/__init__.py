@@ -22,8 +22,9 @@ def review(
     baseline=None,
     report=None,
     aggregate=False,
+    extremes=False,
 ):
-    if aggregate:
+    if aggregate or extremes:
         if report is None:
             raise ValueError("Prior report required")
         if history_pin is None:
@@ -109,7 +110,7 @@ def review(
             history=summary,
             **distribution(quality),
         )
-        if aggregate and not problems:
-            result["aggregation"] = summarize(received, quality, decoded)
+        if (aggregate or extremes) and not problems:
+            result["aggregation"] = summarize(received, quality, decoded, investigate=extremes)
     result["status"] = "BLOCKED" if problems else "REVIEW"
     return result

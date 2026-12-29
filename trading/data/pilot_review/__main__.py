@@ -43,6 +43,11 @@ def main():
         action="store_true",
         help="Verify derived bars from a single or explicitly pinned history capture",
     )
+    reconcile.add_argument(
+        "--extremes",
+        action="store_true",
+        help="Include five-minute checks and 100x volume diagnostics",
+    )
     args = parser.parse_args()
     stage = "offline verification"
     try:
@@ -66,7 +71,7 @@ def main():
         elif args.command == "reconcile":
             stage = (
                 "offline five-minute checks"
-                if args.five_minute
+                if args.five_minute or args.extremes
                 else "offline report and capture reconciliation"
             )
             result = review(
@@ -75,6 +80,7 @@ def main():
                 history_pin=args.history,
                 report=args.report,
                 aggregate=args.five_minute,
+                extremes=args.extremes,
             )
         else:
             result = review(
