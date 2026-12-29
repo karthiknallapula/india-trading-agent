@@ -150,7 +150,7 @@ def _decode(reply, parse):
     raise InvalidResponse(reason, row)
 
 
-def _minutes(data, received, symbol, dates):
+def _minutes(data, received, symbol, dates, *, audit_zero_volume=False):
     rows = data.get("candles")
     if not isinstance(rows, list):
         raise InvalidResponse(ParseReason.CANDLES_SHAPE)
@@ -181,9 +181,9 @@ def _minutes(data, received, symbol, dates):
             raise InvalidResponse(ParseReason.OHLC_RANGE, index)
         if type(volume) is not int:
             raise InvalidResponse(ParseReason.VOLUME_TYPE, index)
-        if volume == 0:
+        if volume == 0 and (dates is None or not audit_zero_volume):
             raise InvalidResponse(ParseReason.ZERO_VOLUME, index)
-        if not 0 < volume < 10**18:
+        if not 0 <= volume < 10**18:
             raise InvalidResponse(ParseReason.VOLUME_RANGE, index)
         if type(oi) is not int:
             raise InvalidResponse(ParseReason.OPEN_INTEREST_TYPE, index)

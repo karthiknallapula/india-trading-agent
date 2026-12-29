@@ -257,7 +257,7 @@ def test_local_evidence(monkeypatch, tmp_path, capsys, duplicate):
     raw = path.read_bytes()
     assert TOKEN not in raw and TOKEN.decode() not in out and b'"candles"' not in raw
     doc = json.loads(raw)
-    assert doc["schema_version"] == 2
+    assert doc["schema_version"] == 3
     assert path.name == f"pilot-{doc['run_id']}.json"
     assert path.name in out and doc["batch_received_utc"] == AT.isoformat()
     assert doc["host"] == reader.HOST and doc["api_version"] == "v3"
@@ -311,7 +311,7 @@ def test_failed_publish_leaves_no_partial_report(monkeypatch, tmp_path, capsys):
         (2, 1.2345678901234, "PRICE_PRECISION"),
         (2, -1, "PRICE_RANGE"),
         (3, 108, "OHLC_RANGE"),
-        (5, 0, "ZERO_VOLUME"),
+        (5, 10**18, "VOLUME_RANGE"),
         (5, -1, "VOLUME_RANGE"),
         (5, True, "VOLUME_TYPE"),
         (6, None, "OPEN_INTEREST_TYPE"),
@@ -365,3 +365,45 @@ def test_distinct_blocked_responses(monkeypatch, tmp_path, capsys):
         assert f"Parse failure {item['instrument']} ROW_SHAPE row {index}" in output.out
     assert result["quality"]["summary"]["errors"] == {"INVALID_RESPONSE": 25}
     assert result["quality"]["summary"]["valid_minutes"] == 0
+
+
+def test_zero_volume_is_blocked_per_minute(monkeypatch, tmp_path, capsys):
+    doc = json.loads(base64.b64decode(payload().splitlines()[0].split()[1]))
+    rows = doc["data"]["candles"]
+    for index in (0, 1, 374):  # 15:29, 15:28 and 09:15 IST
+        rows[index][5] = 0
+    for stamp in ("09:14", "15:30"):
+        rows.append([f"2026-12-18T{stamp}:00+05:30", *rows[0][1:]])
+    encoded = base64.b64encode(json.dumps(doc).encode())
+    data = b"\n".join(symbol.encode() + b" " + encoded for symbol in reader.SAMPLE)
+    assert run_offline(monkeypatch, tmp_path, data) == 2
+    [path] = tmp_path.rglob("pilot-*.json")
+    evidence = json.loads(path.read_bytes())
+    summary = evidence["quality"]["summary"]
+    assert summary["valid_minutes"] == 9360
+    assert summary["errors"] == {"UNVERIFIED_VOLUME": 15, "OUTSIDE_GRID": 10}
+    assert summary["session_counts"] == {"BLOCKED": 5, "REVIEW": 20}
+    output = capsys.readouterr().out
+    for item in evidence["responses"]:
+        assert item["parse"] == "OK"
+        assert item["zero_volume_in_session"] == 3
+        assert item["zero_volume_outside_session"] == 2
+        assert f"Zero volume {item['instrument']} in_session=3 outside_session=2" in output
+
+
+def test_zero_volume_does_not_mask_duplicate_or_relax_default_decoder():
+    doc = json.loads(base64.b64decode(payload(1).splitlines()[0].split()[1]))
+    rows = doc["data"]["candles"]
+    rows[1][5] = 0
+    for dates in (None, (pilot.DAYS[0], pilot.DAYS[-1])):
+        with pytest.raises(pilot.InvalidResponse) as exc:
+            pilot._minutes({"candles": [rows[1]]}, AT, "INFY", dates)
+        assert exc.value.reason.name == "ZERO_VOLUME"
+    rows[2] = rows[1].copy()
+    encoded = base64.b64encode(json.dumps(doc).encode())
+    data = b"\n".join(s.encode() + b" " + encoded for s in reader.SAMPLE)
+    quality, responses = pilot._batch(data, AT)
+    assert quality.summary()["errors"] == {"INVALID_RESPONSE": 25}
+    for item in responses:
+        assert item["reason"] == "DUPLICATE_TIMESTAMP" and item["row_number"] == 3
+        assert item["zero_volume_in_session"] is item["zero_volume_outside_session"] is None

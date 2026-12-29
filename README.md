@@ -113,7 +113,7 @@ and [historical candles](https://upstox.com/developer/api-documentation/v3/get-h
 
 ### M2.4.4 historical response diagnostics
 
-The Windows pilot evidence envelope now uses schema version 2. The nested
+M2.4.4 introduced Windows pilot evidence schema version 2. The nested
 quality report and exit codes are unchanged. Each response retains its
 `parse` result and adds `reason` and `row_number`. Both are null on success.
 On failure, the terminal prints one line per rejected instrument, for example
@@ -127,6 +127,22 @@ establish how many candles the provider returned. No provider message, raw
 row, or exception text is included in these diagnostics. Earlier reports
 contain only hashes and parse outcomes for the bodies. They cannot be
 reparsed. Keep them private and do not automatically repeat a batch.
+
+### M2.4.5 zero-volume diagnostics
+
+Only the read-only Windows history pilot passes integer zero volume through
+to the minute audit. A zero inside the assumed 09:15–15:30 IST session
+(close excluded) fails with `UNVERIFIED_VOLUME`. Any row outside the grid
+fails with `OUTSIDE_GRID`. Either blocks the session and batch. Other valid
+minutes still count toward coverage. No prices or volumes are imputed.
+Malformed rows and duplicate timestamps still reject the instrument response.
+Default decoding and confirmation checks remain strict.
+
+Schema 3 adds `zero_volume_in_session` and `zero_volume_outside_session`
+per instrument. Both are null for rejected responses. Nonzero totals print
+as `Zero volume INFY in_session=1 outside_session=0`. A parse result of
+`OK` only means decoding finished. Check the quality status separately.
+Earlier evidence cannot determine the time or frequency of zero volume.
 
 ## M2.5.5 historical quality reports
 

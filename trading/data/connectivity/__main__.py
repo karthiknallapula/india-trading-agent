@@ -21,6 +21,8 @@ from ..quality_report import QualityReport, SessionReport
 from ..upstox_mock import InvalidResponse, Reply, _decode, _minutes
 
 DAYS = tuple(date.fromisoformat(reader.FIRST) + timedelta(days=i) for i in range(5))
+OPEN = time(9, 15)
+CLOSE = time(15, 30)
 FAILURES = {
     10: "Use Windows with standard trust settings and no TLS debug overrides.",
     11: "Authorization denied. Check the Analytics Token locally.",
@@ -33,7 +35,10 @@ FAILURES = {
 
 def _parse(body, symbol, cutoff):
     reply = Reply(reader._path(symbol), 200, body, cutoff)
-    return _decode(reply, lambda data, at: _minutes(data, at, symbol, (DAYS[0], DAYS[-1])))
+    return _decode(
+        reply,
+        lambda data, at: _minutes(data, at, symbol, (DAYS[0], DAYS[-1]), audit_zero_volume=True),
+    )
 
 
 def report(payload: bytes, cutoff: datetime):
@@ -42,7 +47,7 @@ def report(payload: bytes, cutoff: datetime):
 
 def _batch(payload: bytes, cutoff: datetime):
     """The batch completion time is a conservative retrieval bound, never publication."""
-    if cutoff.utcoffset() is None or cutoff <= datetime.combine(DAYS[-1], time(15, 30), IST):
+    if cutoff.utcoffset() is None or cutoff <= datetime.combine(DAYS[-1], CLOSE, IST):
         raise ValueError("Invalid cutoff")
     sessions = []
     responses = []
@@ -60,6 +65,12 @@ def _batch(payload: bytes, cutoff: datetime):
         except InvalidResponse as failure:
             rows = None
             reason, row_number = failure.reason.name, failure.row
+        inside = outside = None
+        if rows is not None:
+            # Decoder timestamps have a fixed IST offset. Count only fully parsed bodies.
+            zero_times = [r.start.time() for r in rows if r.volume == 0]
+            inside = sum(OPEN <= t < CLOSE for t in zero_times)
+            outside = len(zero_times) - inside
         responses.append(
             dict(
                 instrument=symbol,
@@ -68,10 +79,12 @@ def _batch(payload: bytes, cutoff: datetime):
                 parse="INVALID_RESPONSE" if rows is None else "OK",
                 reason=reason,
                 row_number=row_number,
+                zero_volume_in_session=inside,
+                zero_volume_outside_session=outside,
             )
         )
         for day in DAYS:
-            opening = datetime.combine(day, time(9, 15), IST).astimezone(UTC)
+            opening = datetime.combine(day, OPEN, IST).astimezone(UTC)
             if rows is None:
                 # Keep the expected denominator without claiming individual slots were missing.
                 audit = Audit(
@@ -117,7 +130,7 @@ def _save(quality, responses, cutoff):
     target = directory / f"pilot-{run_id}.json"
     evidence = canonical_json(
         dict(
-            schema_version=2,
+            schema_version=3,
             run_id=run_id,
             batch_received_utc=cutoff.astimezone(UTC).isoformat(),
             host=reader.HOST,
@@ -184,6 +197,12 @@ def main():
         if item["reason"]:
             location = f" row {item['row_number']}" if item["row_number"] else ""
             print(f"Parse failure {item['instrument']} {item['reason']}{location}")
+        elif item["zero_volume_in_session"] or item["zero_volume_outside_session"]:
+            print(
+                f"Zero volume {item['instrument']} "
+                f"in_session={item['zero_volume_in_session']} "
+                f"outside_session={item['zero_volume_outside_session']}"
+            )
     print("Local evidence", filename)
     print("Assumed regular sessions. Dated tick checks unavailable. No trading approval.")
     sys.exit({"CLEAN": 0, "REVIEW": 1, "BLOCKED": 2}[quality.status])
