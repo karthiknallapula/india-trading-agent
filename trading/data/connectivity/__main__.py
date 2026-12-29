@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -23,6 +24,7 @@ from ..upstox_mock import InvalidResponse, Reply, _decode, _minutes
 DAYS = tuple(date.fromisoformat(reader.FIRST) + timedelta(days=i) for i in range(5))
 OPEN = time(9, 15)
 CLOSE = time(15, 30)
+PILOT_EXCLUSION_END = time(15, 40)
 FAILURES = {
     10: "Use Windows with standard trust settings and no TLS debug overrides.",
     11: "Authorization denied. Check the Analytics Token locally.",
@@ -100,7 +102,20 @@ def _batch(payload: bytes, cutoff: datetime):
                 )
             else:
                 slots = tuple(opening + i * MINUTE for i in range(375))
-                daily = tuple(row for row in rows if row.start.date() == day)
+                # Only this fixed pilot separates the observed interval after close.
+                # All rows already passed structural and duplicate validation.
+                daily = []
+                excluded = []
+                for row in rows:
+                    if row.start.date() != day:
+                        continue
+                    if CLOSE <= row.start.time() < PILOT_EXCLUSION_END:
+                        volume = "ZERO_VOLUME" if row.volume == 0 else "POSITIVE_VOLUME"
+                        excluded.append(
+                            Finding(row.start.astimezone(UTC), 1, "AFTER_CLOSE_EXCLUDED", (volume,))
+                        )
+                    else:
+                        daily.append(row)
                 audit = _audit_grid(
                     daily,
                     symbol,
@@ -113,6 +128,8 @@ def _batch(payload: bytes, cutoff: datetime):
                     None,
                     None,
                 )
+                if excluded:
+                    audit = replace(audit, warnings=(*audit.warnings, *excluded))
             key = reader._path(symbol) + "#" + day.isoformat()
             sessions.append(SessionReport(day, 1, hashlib.sha256(key.encode()).hexdigest(), audit))
     quality = QualityReport(
@@ -130,7 +147,7 @@ def _save(quality, responses, cutoff):
     target = directory / f"pilot-{run_id}.json"
     evidence = canonical_json(
         dict(
-            schema_version=3,
+            schema_version=4,
             run_id=run_id,
             batch_received_utc=cutoff.astimezone(UTC).isoformat(),
             host=reader.HOST,

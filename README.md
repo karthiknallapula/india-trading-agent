@@ -132,8 +132,8 @@ reparsed. Keep them private and do not automatically repeat a batch.
 
 Only the read-only Windows history pilot passes integer zero volume through
 to the minute audit. A zero inside the assumed 09:15–15:30 IST session
-(close excluded) fails with `UNVERIFIED_VOLUME`. Any row outside the grid
-fails with `OUTSIDE_GRID`. Either blocks the session and batch. Other valid
+(close excluded) fails with `UNVERIFIED_VOLUME`. In M2.4.5 any row outside the grid
+failed with `OUTSIDE_GRID`. Either blocks the session and batch. Other valid
 minutes still count toward coverage. No prices or volumes are imputed.
 Malformed rows and duplicate timestamps still reject the instrument response.
 Default decoding and confirmation checks remain strict.
@@ -143,6 +143,22 @@ per instrument. Both are null for rejected responses. Nonzero totals print
 as `Zero volume INFY in_session=1 outside_session=0`. A parse result of
 `OK` only means decoding finished. Check the quality status separately.
 Earlier evidence cannot determine the time or frequency of zero volume.
+
+### M2.4.6 pilot session classification
+
+For this fixed Upstox sample only, schema 4 separates fully decoded rows
+starting from 15:30 through 15:39 IST from the 375 regular minutes. Each
+creates an `AFTER_CLOSE_EXCLUDED` warning with its UTC start and a
+`ZERO_VOLUME` or `POSITIVE_VOLUME` label. These optional observations
+cannot fill gaps, affect anomaly comparisons or enter a published snapshot.
+Their presence requires at least REVIEW. This interval describes observed
+provider timestamps. Its exchange phase and economic meaning remain
+unverified. Do not extend it to other dates, instruments or archives.
+
+Other off-grid starts still block the batch, including 09:14 and 15:40.
+Malformed rows and duplicate timestamps still reject the whole response.
+Regular-minute checks, dated tick warnings and archive rules are unchanged.
+Schema 3 reports remain unchanged and cannot recover per-row volume labels.
 
 ## M2.5.5 historical quality reports
 

@@ -257,7 +257,7 @@ def test_local_evidence(monkeypatch, tmp_path, capsys, duplicate):
     raw = path.read_bytes()
     assert TOKEN not in raw and TOKEN.decode() not in out and b'"candles"' not in raw
     doc = json.loads(raw)
-    assert doc["schema_version"] == 3
+    assert doc["schema_version"] == 4
     assert path.name == f"pilot-{doc['run_id']}.json"
     assert path.name in out and doc["batch_received_utc"] == AT.isoformat()
     assert doc["host"] == reader.HOST and doc["api_version"] == "v3"
@@ -372,7 +372,7 @@ def test_zero_volume_is_blocked_per_minute(monkeypatch, tmp_path, capsys):
     rows = doc["data"]["candles"]
     for index in (0, 1, 374):  # 15:29, 15:28 and 09:15 IST
         rows[index][5] = 0
-    for stamp in ("09:14", "15:30"):
+    for stamp in ("09:14", "15:40"):
         rows.append([f"2026-12-18T{stamp}:00+05:30", *rows[0][1:]])
     encoded = base64.b64encode(json.dumps(doc).encode())
     data = b"\n".join(symbol.encode() + b" " + encoded for symbol in reader.SAMPLE)
@@ -407,3 +407,46 @@ def test_zero_volume_does_not_mask_duplicate_or_relax_default_decoder():
     for item in responses:
         assert item["reason"] == "DUPLICATE_TIMESTAMP" and item["row_number"] == 3
         assert item["zero_volume_in_session"] is item["zero_volume_outside_session"] is None
+
+
+def with_extra_rows(extra):
+    doc = json.loads(base64.b64decode(payload().splitlines()[0].split()[1]))
+    doc["data"]["candles"] = extra + doc["data"]["candles"]
+    encoded = base64.b64encode(json.dumps(doc).encode())
+    return b"\n".join(s.encode() + b" " + encoded for s in reader.SAMPLE)
+
+
+def test_excluded_rows_are_auditable_but_never_counted(monkeypatch, tmp_path, capsys):
+    extra = [
+        [f"{day}T15:{minute}:00+05:30", 999, 999, 999, 999, int(minute == 30), 0]
+        for day in pilot.DAYS
+        for minute in range(30, 39 if day == pilot.DAYS[0] else 40)
+    ]
+    assert run_offline(monkeypatch, tmp_path, with_extra_rows(extra[::-1])) == 1
+    [path] = tmp_path.rglob("pilot-*.json")
+    doc = json.loads(path.read_bytes())
+    summary = doc["quality"]["summary"]
+    assert summary["session_counts"] == {"REVIEW": 25}
+    assert summary["expected_minutes"] == summary["valid_minutes"] == 9375
+    assert summary["errors"] == {}
+    assert summary["warnings"] == {"AFTER_CLOSE_EXCLUDED": 245, "TICK_UNVERIFIED": 25}
+    for item in doc["responses"]:
+        assert item["zero_volume_outside_session"] == 44
+    for session in doc["quality"]["sessions"]:
+        excluded = [f for f in session["warnings"] if f["code"] == "AFTER_CLOSE_EXCLUDED"]
+        day = session["trade_date"]
+        assert len(excluded) == (9 if day == pilot.DAYS[0].isoformat() else 10)
+        for index, finding in enumerate(excluded):
+            assert finding["start"] == f"{day}T10:0{index}:00+00:00"
+            assert finding["fields"] == ["ZERO_VOLUME" if index else "POSITIVE_VOLUME"]
+    assert "AFTER_CLOSE_EXCLUDED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("invalid", ["duplicate", "malformed"])
+def test_exclusions_cannot_hide_bad_rows(invalid):
+    row = ["2026-12-18T15:30:00+05:30", 100, 100, 100, 100, 0, 0]
+    extra = [row, row] if invalid == "duplicate" else [row[:-1]]
+    quality, responses = pilot._batch(with_extra_rows(extra), AT)
+    assert quality.summary()["errors"] == {"INVALID_RESPONSE": 25}
+    reason = "DUPLICATE_TIMESTAMP" if invalid == "duplicate" else "ROW_SHAPE"
+    assert all(item["reason"] == reason for item in responses)
