@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 
 
 def directory(folder, *, create=False):
-    if folder not in {"private-history", "private-instruments", "private-actions"}:
+    if folder not in {"private-history", "private-instruments", "private-actions", "private-five"}:
         raise ValueError("Unknown private store")
     base = Path(os.environ.get("LOCALAPPDATA", ""))
     root = base / "IndiaTradingAgent" / folder
@@ -29,7 +29,7 @@ def directory(folder, *, create=False):
 
 
 def publish(data, folder, suffix, limit):
-    if suffix not in {".ita-history", ".ita-instruments", ".ita-actions"}:
+    if suffix not in {".ita-history", ".ita-instruments", ".ita-actions", ".ita-five"}:
         raise ValueError("Invalid suffix")
     if len(data) > limit:
         raise ValueError("Oversize capture")
@@ -51,7 +51,7 @@ def publish(data, folder, suffix, limit):
 
 
 def read(pin, folder, suffix, limit):
-    if suffix not in {".ita-history", ".ita-instruments", ".ita-actions"}:
+    if suffix not in {".ita-history", ".ita-instruments", ".ita-actions", ".ita-five"}:
         raise ValueError("Invalid suffix")
     if not re.fullmatch("[a-f0-9]{64}", pin):
         raise ValueError("Invalid archive pin")

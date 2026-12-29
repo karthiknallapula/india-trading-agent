@@ -491,6 +491,53 @@ candidates for independent comparison. No market data is fetched, altered,
 removed or exported. Output contains derived diagnostics and timestamps
 without raw volumes, prices, credentials or archive pins.
 
+### M2.4.16 compare native and derived Upstox five-minute candles
+
+Run the offline check against the original M2.4.6 report filename first.
+It verifies the local instrument observation, retained one-minute archive,
+response digests, regular grid and aggregation. Priority windows come from
+the M2.4.15 extreme groups. The expected count is 1,875 regular bars.
+All commands accept explicit `--history` and `--snapshot` pins if several
+local versions exist. Keep pins and filenames private.
+
+```powershell
+uv run --locked --offline python -m trading.data.native_five check $reportName
+```
+
+Only for an authorized private comparison, follow the Windows M2.4.3
+credential and quota procedure with the read-only Analytics Token. Replace
+the one-minute run with this single command. The uv offline flag applies
+to dependency resolution. **Capture contacts Upstox.** Remove the local
+credential with `trading.data.connectivity forget` in a PowerShell finally
+block even when the command fails. Never retry automatically.
+
+```powershell
+uv run --locked --offline python -m trading.data.native_five capture $reportName --retain-private
+```
+
+The isolated reader shares the 31-minute reservation with one-minute
+requests. Only the five fixed NSE keys and 14–18 December 2026 are used.
+The native request uses V3 minutes/5. A structurally valid batch is saved
+under `%LOCALAPPDATA%\IndiaTradingAgent\private-five` as a private
+`.ita-five` file bound to the one-minute archive pin. As with M2.4.9, use
+private encrypted unsynced storage. The file itself is not encrypted by
+the application. Capture verifies the file and prints a redacted comparison.
+For offline replay use the following command, adding `--native $nativePin`
+if needed. The pin is the filename without its extension.
+
+```powershell
+uv run --locked --offline python -m trading.data.native_five compare $reportName
+```
+
+Compare by instrument and exact interval start. Decimal OHLC and integer
+volume must agree exactly. Only aligned 15:30 and 15:35 IST rows are
+excluded and counted separately. Missing bars or differing fields block
+comparison with exit 2. The summary includes the first ten differences
+and every priority window. Invalid batches also exit 2. A match returns
+REVIEW (exit 0). Differences may reflect revisions between retrievals.
+Both intervals share one provider. No independent-source validation,
+historical tick verification, publication or trading approval is implied.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

@@ -110,8 +110,10 @@ def _reserve(path, now):
         db.close()
 
 
-def _path(symbol):
-    return f"/v3/historical-candle/NSE_EQ%7C{SAMPLE[symbol]}/minutes/1/{LAST}/{FIRST}"
+def _path(symbol, minutes=1):
+    if type(minutes) is not int or minutes not in (1, 5):
+        raise ValueError
+    return f"/v3/historical-candle/NSE_EQ%7C{SAMPLE[symbol]}/minutes/{minutes}/{LAST}/{FIRST}"
 
 
 def _body(response, token):
@@ -147,8 +149,8 @@ def _watchdog(seconds):
     return timer
 
 
-def _get(symbol, context, token):
-    path = _path(symbol)
+def _get(symbol, context, token, minutes=1):
+    path = _path(symbol, minutes)
     conn = http.client.HTTPSConnection(HOST, timeout=2, context=context)
     total = _watchdog(5)
     connect = _watchdog(2)
@@ -194,7 +196,7 @@ def main():
         _vault(command)
         return 0
     if (
-        command != "history"
+        command not in ("history", "history-five")
         or sys.stdout.isatty()
         or any(
             os.environ.get(k)
@@ -212,9 +214,11 @@ def main():
     if path.is_symlink() or not _reserve(path, int(time.time())):
         return 14
     deadline = _watchdog(35)
+    minutes = 5 if command == "history-five" else 1
     for symbol in SAMPLE:
-        data = _get(symbol, context, token)
-        print(symbol, base64.b64encode(data).decode("ascii"), flush=True)
+        data = _get(symbol, context, token, minutes)
+        label = _path(symbol, minutes) if minutes == 5 else symbol
+        print(label, base64.b64encode(data).decode("ascii"), flush=True)
     deadline.cancel()
     return 0
 
