@@ -376,6 +376,61 @@ def check_seal(audit, event):
     return sealed
 
 
+def required_slot(order, working, cancel, valid, bands):
+    """First crossed minute, assuming the paired fixture has ample capacity."""
+    p = order["payload"]
+    buy = p["side"] == "BUY"
+    limit = Fraction(p["limit"])
+    trigger = None if p["trigger"] is None else Fraction(p["trigger"])
+    for start, bar, tick in sorted(valid, key=lambda item: item[0]):
+        if start < working or start + timedelta(minutes=1) > cancel or limit % tick:
+            continue
+        high, low = Fraction(bar["high"]), Fraction(bar["low"])
+        if trigger is not None:
+            reached = high >= trigger if buy else low <= trigger
+            if not trigger % tick and reached:
+                trigger = None
+            continue
+        band = active_band(bands, order["instrument"], start)
+        locked = band["buy_locked" if buy else "sell_locked"]
+        crossed = low < limit if buy else high > limit
+        if crossed and not locked:
+            return start
+    return None
+
+
+def check_required_fills(folder, orders, valid, bands, delay, budgets, actual):
+    """Use the venue fence, not the later journal notification, as the cutoff."""
+    uri = (folder / "venue.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        windows = {
+            intent: (datetime.fromisoformat(working), datetime.fromisoformat(cancel))
+            for intent, working, cancel in db.execute("SELECT intent,working,cancel_at FROM orders")
+        }
+    check(
+        len(orders) == len(windows) and {o["intent"] for o in orders.values()} == windows.keys(),
+        "venue order coverage",
+    )
+    for intent, start in actual:
+        working, cancel = windows[intent]
+        check(working <= start and start + timedelta(minutes=1) <= cancel, "venue fill window")
+    expected = {}
+    demand = Counter()
+    for order in orders.values():
+        intent, symbol = order["intent"], order["instrument"]
+        working, cancel = windows[intent]
+        check(working == datetime.fromisoformat(order["at"]) + delay, "venue working time")
+        start = required_slot(order, working, cancel, valid[symbol], bands)
+        if start is None:
+            continue
+        qty = order["payload"]["quantity"]
+        expected[intent, start] = qty
+        demand[symbol, start] += qty
+        # No approved case needs priority allocation or a partial fill.
+        check(demand[symbol, start] <= budgets[symbol, start], "unsupported binding budget")
+    check(actual == expected, "missed fill or incorrect fill quantity")
+
+
 def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     """Rebuild the paired one-minute grid from the pinned session, not venue slots."""
     path = folder / "bars.json"
@@ -438,6 +493,9 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
     valid = defaultdict(list)
     used = {}
     executed = Counter()
+    check(market["first_starts"] == ["sequence", []], "unsupported first_starts")
+    actual = {}
+    budgets = {}
     participation = Fraction(market["participation"][1])
     offset = market["offset_ticks"]
     check(type(offset) is int and offset >= 0, "execution offset")
@@ -474,6 +532,7 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
             else:
                 lot = band["lot"]
                 budget = (row["volume"] * participation // lot) * lot
+                budgets[key] = budget
                 check(used[key] <= budget, "slot budget")
                 if band["trading"]:
                     valid[s].append((t, row, Fraction(band["tick"][1])))
@@ -519,6 +578,8 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
             check_execution(e, orders.get(e["order"]), filled, band, row, offset)
             check(e["evaluated_at"] == row["available"], "fill evaluation")
             check_eligibility(e, orders[e["order"]], t, stops, valid[s], delay)
+            check((e["intent"], t) not in actual, "duplicate slot fill")
+            actual[e["intent"], t] = abs(p["quantity"])
             executed[s, t] += abs(p["quantity"])
     for order in orders.values():
         intent = intents.get(order["intent"])
@@ -534,6 +595,7 @@ def check_bars(folder, audit, report, events, *, missing_slots=(), actions=()):
         )
     check(all(executed[key] == n for key, n in used.items()), "slot usage")
     check(slots == marked == expected, "mark or slot coverage")
+    check_required_fills(folder, orders, valid, bands, delay, budgets, actual)
     return qualified, bars
 
 
@@ -569,6 +631,63 @@ def fifo_fill(lots, trade, q, price):
     return realized, changes
 
 
+def check_protection(fill, intents, accepted, tick, stop_ticks, cushion):
+    parent = fill["intent"]
+    child = evidence_digest("child", parent, fill["trade"])
+    check(parent in intents and child in intents and child in accepted, "missing protective order")
+    check(fill["seq"] < intents[child]["seq"] < accepted[child]["seq"], "protective sequence")
+    direction = 1 if fill["payload"]["quantity"] < 0 else -1
+    limit = Fraction(intents[parent]["payload"]["limit"]) + direction * stop_ticks * tick
+    trigger = limit - direction * cushion * tick
+    for event in (intents[child], accepted[child]):
+        terms = event["payload"]
+        check(
+            event["instrument"] == fill["instrument"]
+            and terms["side"] == ("BUY" if direction == 1 else "SELL")
+            and type(terms["quantity"]) is int
+            and terms["quantity"] == abs(fill["payload"]["quantity"])
+            and terms["trigger"] is not None
+            and Fraction(terms["trigger"]) == trigger
+            and Fraction(terms["limit"]) == limit,
+            "protective terms",
+        )
+
+
+def check_venue_stops(db, events):
+    """The order event has no purpose or type. Verify both against the venue."""
+    stops = {
+        e["intent"]: e
+        for e in events
+        if e["kind"] == "ORDER"
+        and e["payload"]["status"] == "ACCEPTED"
+        and e["payload"]["trigger"] is not None
+    }
+    for intent, body in db.execute("SELECT intent,body FROM orders"):
+        order = json.loads(body)
+        if intent not in stops:
+            check(
+                order["purpose"] != "PROTECT"
+                and order["order_type"] == "LIMIT"
+                and order["trigger"] is None,
+                "unexpected venue stop",
+            )
+            continue
+        event = stops.pop(intent)
+        terms = event["payload"]
+        check(
+            order["intent_id"] == intent
+            and order["instrument_id"] == event["instrument"]
+            and order["purpose"] == "PROTECT"
+            and order["order_type"] == "STOP_LIMIT"
+            and order["quantity"] == terms["quantity"]
+            and order["side"] == terms["side"]
+            and Fraction(order["limit"]) == Fraction(terms["limit"])
+            and Fraction(order["trigger"]) == Fraction(terms["trigger"]),
+            "venue protective terms",
+        )
+    check(not stops, "missing venue stop")
+
+
 def check_book(events, report, db, audit, bars):
     """Paired scripts have one episode per symbol and at most four one-share lots."""
     schedule, rms, _ = parameters(audit)
@@ -578,6 +697,13 @@ def check_book(events, report, db, audit, bars):
     costs = Counter()
     entry_costs = Counter()
     entries = Counter()
+    entry_fills = defaultdict(list)
+    intents = {e["intent"]: e for e in events if e["kind"] == "INTENT"}
+    accepted = {
+        e["intent"]: e
+        for e in events
+        if e["kind"] == "ORDER" and e["payload"]["status"] == "ACCEPTED"
+    }
     first = {}
     turnover = Counter()
     for e in events:
@@ -603,6 +729,7 @@ def check_book(events, report, db, audit, bars):
         if not books[s] or books[s][0][1] * q > 0:
             check(books[s] or s not in first, "multiple paired episodes")
             first.setdefault(s, trade)
+            entry_fills[s].append(e)
             entries[s] += q
             entry_costs[s] += fee
         realized, changes = fifo_fill(books[s], trade, q, price)
@@ -623,6 +750,7 @@ def check_book(events, report, db, audit, bars):
     bands = [dict(b[1]) for b in dict(market[1])["bands"][1]]
     policy = dict(policy[1])
     episodes = {r["symbol"]: r for r in report["episodes"]}
+    check(first.keys() == {b["instrument"] for b in bands}, "missing paired entry")
     check(
         len(episodes) == len(report["episodes"]) and episodes.keys() == first.keys(),
         "episode coverage",
@@ -644,6 +772,8 @@ def check_book(events, report, db, audit, bars):
             previous = Fraction(row["close"])
         distance = sum(ranges) * Fraction(limits["multiplier"][1]) / window
         stop_ticks = -(-distance // tick) + limits["cushion_ticks"]
+        for fill in entry_fills[s]:
+            check_protection(fill, intents, accepted, tick, stop_ticks, limits["cushion_ticks"])
         # Six REDUCE attempts alone exceed the lot count, so charge each lot separately.
         risk = n * tick * (stop_ticks + policy["gap_ticks"] * policy["horizon"])
         allowance = n * charge(Fraction(band["upper"][1]), entries[s] < 0, schedule)
@@ -889,19 +1019,6 @@ def _audit_case(folder, expected, manifest, commit, references):
                     == fill_times,
                     "delivery slots",
                 )
-                windows = {
-                    intent: (datetime.fromisoformat(working), datetime.fromisoformat(cancel))
-                    for intent, working, cancel in db.execute(
-                        "SELECT intent,working,cancel_at FROM orders"
-                    )
-                }
-                for trade, (intent, *_) in deliveries.items():
-                    working, cancel = windows[intent]
-                    start = datetime.fromisoformat(fill_times[trade][0])
-                    check(
-                        working <= start and start + timedelta(minutes=1) <= cancel,
-                        "venue fill window",
-                    )
                 recorded = db.execute(
                     "SELECT instrument,notice,price,survivor FROM interventions ORDER BY rowid"
                 ).fetchall()
@@ -961,6 +1078,7 @@ def _audit_case(folder, expected, manifest, commit, references):
                     == qualified,
                     "qualified slots",
                 )
+                check_venue_stops(db, events)
                 check_qualifiers(db, report, final, external, rms)
     check(len(identities) == 1, "store pair")
     return audit, report, pair

@@ -295,3 +295,13 @@ the stop gate must fail with `fill before trigger` even if another check
 would also reject a later episode. A two-share intervention on the four-share
 short must fail with `RMS quantity`. Check both trigger directions, delayed
 reporting, terminal events, the venue cutoff and slot participation separately.
+
+### RC-3.28 acceptance evidence
+
+Keep all RC-3.27 references unchanged. With refreshed output and store
+digests, the checker must reject a one-tick shift in the reserved and
+accepted protective trigger, suppressed entries and a one-minute delay.
+The delay preserves four trades and 9976.04 equity. Suppressing all
+entries produces zero trades and 10000 equity. Check both cases even
+when the producer labels them COMPLETE. Run the two-root checks above
+with separately retained references for independent review.

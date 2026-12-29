@@ -1708,7 +1708,7 @@ against the expected candle grid independently of exit qualifiers.
 ### RC-3.27 order timing and finalization
 
 The paired checker compares accepted terms with the reserved intent. A fill
-minute must start at or after acceptance plus the configured working delay.
+minute must start at or after acceptance plus the order delay (`clock.order_us`).
 A stop needs an earlier eligible valid candle that reached its trigger.
 A cancellation, expiry or rejection before evaluation invalidates the fill,
 even when reports arrive out of order. The venue window must contain the
@@ -1719,3 +1719,20 @@ The final timestamp is derived from the pinned session close, clock allowance,
 maximum delivery delay and reconciliation timeout. Each scripted RMS action
 must close the instrument's full net position. These rules apply to the
 paired synthetic fixtures. Real broker behavior requires separate validation.
+
+### RC-3.28 protective orders and required fills
+
+For every paired entry fill, the checker derives the protective child ID
+from the parent intent and trade. It uses the entry limit, opening ATR,
+tick size and cushion to reconstruct the opposite-side stop and verifies
+both the reservation and acceptance. The venue must carry the matching
+STOP_LIMIT protection.
+
+For each accepted order the checker finds the first eligible minute with
+a strict limit crossing on an unlocked side. A stop must have triggered
+in an earlier eligible minute. The full minute must fit inside the venue
+working and cancellation times. The expected instrument entries, fill
+times and quantities must agree with the export. The recorded cancellation
+fence remains an input. The paired checker rejects per-intent start overrides
+and demand above slot capacity. Priority allocation and partial executions
+under scarce liquidity require separate validation before widening scope.

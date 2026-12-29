@@ -711,3 +711,154 @@ def test_accepted_stop_cannot_lose_trigger(base_export):
             json.loads((folder / "report.json").read_bytes()),
             events,
         )
+
+
+@pytest.mark.parametrize("delay_only", [False, True])
+def test_missed_fill_with_refreshed_references(monkeypatch, tmp_path, feed, delay_only):
+    from trading.simulation import exchange
+
+    original = exchange.quote
+    first = feed.dataset.sessions[-1].open_at + timedelta(minutes=4)
+
+    def suppress(side, limit, bar, band, offset):
+        if not delay_only or bar.start_at == first:
+            return None, False
+        return original(side, limit, bar, band, offset)
+
+    monkeypatch.setattr(exchange, "quote", suppress)
+    folder = tmp_path / "base"
+    report = _export_case(folder, feed, SOURCE, SOURCE.head)
+    assert report["result"] == "COMPLETE"
+    assert report["trades"] == (4 if delay_only else 0)
+    assert report["balance"]["equity"] == (Decimal("9976.04") if delay_only else 10000)
+    reject_resealed(folder, feed, "missed fill")
+
+
+def test_shifted_stop_with_refreshed_references(monkeypatch, tmp_path, feed):
+    from trading.simulation.journal import Journal
+
+    original = Journal.enqueue
+
+    def shift(self, order):
+        if order.purpose == "PROTECT" and order.instrument_id == "syn:ALPHA":
+            order = order.model_copy(update={"trigger": order.trigger + Decimal("0.05")})
+        return original(self, order)
+
+    monkeypatch.setattr(Journal, "enqueue", shift)
+    folder = tmp_path / "base"
+    report = _export_case(folder, feed, SOURCE, SOURCE.head)
+    assert report["balance"]["equity"] == Decimal("9976.04")
+    reject_resealed(folder, feed, "protective terms")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("quantity", 3), ("limit", "100.45"), ("side", "SELL"), ("trigger", None), ("remove", None)],
+)
+def test_protective_terms(base_export, field, value):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    report = json.loads((folder / "report.json").read_bytes())
+    audit = json.loads((folder / "audit.json").read_bytes())
+    _, bars = CHECKER["check_bars"](folder, audit, report, events)
+    stop = next(
+        e["intent"]
+        for e in events
+        if e["kind"] == "INTENT" and e["instrument"] == "syn:ALPHA" and e["payload"]["trigger"]
+    )
+    if field == "remove":
+        events = [e for e in events if e["intent"] != stop]
+    else:
+        for e in events:
+            if e["intent"] == stop and e["kind"] in ("ORDER", "INTENT"):
+                e["payload"][field] = value
+    reason = "missing protective order" if field == "remove" else "protective terms"
+    with (
+        closing(sqlite3.connect(folder / "engine.sqlite")) as db,
+        pytest.raises(ValueError, match=reason),
+    ):
+        CHECKER["check_book"](events, report, db, audit, bars)
+
+
+@pytest.mark.parametrize(
+    "edit,reason",
+    [
+        ("omit", "missed fill"),
+        ("partial", "missed fill"),
+        ("capacity", "unsupported binding budget"),
+        ("starts", "unsupported first_starts"),
+    ],
+)
+def test_required_entries(base_export, edit, reason):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    report = json.loads((folder / "report.json").read_bytes())
+    audit = json.loads((folder / "audit.json").read_bytes())
+    fill = next(e for e in events if e["kind"] == "FILL")
+    slot = next(
+        e["payload"]
+        for e in events
+        if e["kind"] == "SLOT" and e["instrument"] == fill["instrument"] and e["payload"]["used"]
+    )
+    if edit == "starts":
+        raw = json.loads(audit["session_payload"])
+        dict(raw[2][1][2][1])["first_starts"][1].append(["sequence", []])
+        audit["session_payload"] = json.dumps(raw)
+    else:
+        if edit == "partial":
+            fill["payload"].update(quantity=-3, cumulative=3)
+            slot["used"] = 3
+        else:
+            events = [e for e in events if e["trade"] != fill["trade"]]
+            slot["used"] = 0
+        if edit == "capacity":
+            raw = json.loads(audit["session_payload"])
+            dict(raw[2][1][2][1])["participation"][1] = "0.001"
+            audit["session_payload"] = json.dumps(raw)
+            # Remove all fills so the reported usage also fits this reduced budget.
+            events = [e for e in events if e["kind"] != "FILL"]
+            for e in events:
+                if e["kind"] == "SLOT":
+                    e["payload"]["used"] = 0
+    with pytest.raises(ValueError, match=reason):
+        CHECKER["check_bars"](folder, audit, report, events)
+
+
+def test_venue_stop_type(base_export):
+    folder, _ = base_export
+    events = list(map(json.loads, (folder / "economic.jsonl").read_bytes().splitlines()))
+    with closing(sqlite3.connect(":memory:")) as db:
+        with closing(sqlite3.connect(folder / "venue.sqlite")) as source:
+            source.backup(db)
+        db.execute(
+            "UPDATE orders SET body=json_set(body,'$.order_type','LIMIT') "
+            "WHERE json_extract(body,'$.purpose')='PROTECT'"
+        )
+        with pytest.raises(ValueError, match="venue protective terms"):
+            CHECKER["check_venue_stops"](db, events)
+
+
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_first_required_stop_slot(side):
+    start = datetime.fromisoformat("2026-01-06T03:50:00Z")
+    minute = timedelta(minutes=1)
+    cancel = start + 3 * minute
+    order = dict(instrument="X", payload=dict(side=side, limit="100", trigger="100"))
+    bar = dict(low="99", high="101")
+    valid = [(start + n * minute, bar, Fraction("0.05")) for n in range(3)]
+
+    def band(a, b, locked):
+        return dict(
+            instrument="X",
+            published=["utc", start.isoformat()],
+            effective=["utc", a.isoformat()],
+            until=["utc", b.isoformat()],
+            buy_locked=locked,
+            sell_locked=locked,
+        )
+
+    bands = [band(start, start + 2 * minute, True), band(start + 2 * minute, cancel, False)]
+    required = CHECKER["required_slot"]
+    assert required(order, start, cancel, valid, bands) == start + 2 * minute
+    assert required(order, start, cancel - timedelta(microseconds=1), valid, bands) is None
+    assert required(order, start + 2 * minute, cancel, valid, bands) is None
