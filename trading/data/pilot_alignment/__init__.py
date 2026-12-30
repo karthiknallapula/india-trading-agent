@@ -22,6 +22,7 @@ from ..analytics_reader import __main__ as reader
 from ..connectivity import archive
 from ..connectivity.scope import DAYS
 from ..history_quality import OHLCV
+from ..pilot_daily.volume import PR_PINS, VOLUME_PIN
 from ..pilot_review.aggregation import regular_sessions
 from ..validation import _on_tick
 
@@ -73,6 +74,8 @@ def _basis(directory, pin, history, references, received, reviewed_at):
             pilot_actions.SUMMARY_PIN,
             *pilot_daily.PINS.values(),
             pilot_daily.REFERENCE_PIN,
+            *PR_PINS.values(),
+            VOLUME_PIN,
         }:
             raise ValueError("Review evidence cannot attest to raw prices")
         result[key] = row.price_basis
@@ -90,6 +93,7 @@ def review(
     basis_sha256=None,
     nse_summary=None,
     daily_reference=None,
+    volume_reference=None,
 ):
     if (directory is None) != (sha256 is None) or (basis_sha256 is not None and directory is None):
         raise ValueError("Incomplete reference selection")
@@ -122,8 +126,10 @@ def review(
         else None
     )
     comparison = (
-        pilot_daily.compare(daily_reference, reviewed_at, daily, decoded)
-        if daily_reference is not None
+        pilot_daily.compare(
+            daily_reference, reviewed_at, daily, decoded, volume_reference=volume_reference
+        )
+        if daily_reference is not None or volume_reference is not None
         else None
     )
     daily_blocked = comparison is not None and comparison["status"] == "BLOCKED"

@@ -8,15 +8,17 @@ from pathlib import Path
 from trading.domain.encoding import canonical_json
 
 from . import build
+from .volume import build_volume
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--volume", action="store_true")
     args = parser.parse_args()
     try:
-        raw = canonical_json(build(args.directory))
+        raw = canonical_json((build_volume if args.volume else build)(args.directory))
         with args.output.open("xb") as stream:
             stream.write(raw)
     except (OSError, ValueError, KeyError, ArithmeticError, csv.Error, zipfile.BadZipFile):

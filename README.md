@@ -755,6 +755,49 @@ Read daily_comparison separately from the overall alignment status.
   with JSON can therefore accompany daily REVIEW. An input failure exits 2
   without JSON. Daily evidence cannot certify intraday prices or raw basis.
 
+### M2.4.23 retrospective volume reconciliation
+
+Use the original five final reports and five [NSE press archives](https://www.nseindia.in/all-reports)
+from https://nsearchives.nseindia.in/archives/equities/bhavcopy/pr/ in one
+private directory. The first command checks the pinned files, verifies the
+M2.4.22 digest, and compares normal-market EQ quantities and rupee values
+with the pd CSV in each PR archive. Both formats come from the same exchange.
+Use an unused private output path. The second command accepts the resulting
+reference in place of --daily-reference. No broker connection is involved.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_daily $privateDir $volumePath --volume
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --volume-reference $volumePath
+```
+
+Keep daily_comparison.volume_review private. Each row reports NSE minus regular
+shares, the later contribution and the remaining signed difference. Positive
+means a shortfall. Percentages use NSE quantity, rounded half up to six decimal
+places. Totals use sums across instrument days. Partial windows stay partial.
+
+[NSE CMTR/73927](https://nsearchives.nseindia.in/content/circulars/CMTR73927.zip)
+sections 1.1 and 1.8 describe opening price discovery in the 09:00–09:15
+pre-open and normal-market trades at the closing price after the close.
+[CMTR/77355](https://nsearchives.nseindia.in/content/circulars/CMTR77355.zip)
+places post-close trading at 15:50–16:00 from December 7. The pilot stops
+before 15:40. Agreement on opening price does not establish opening volume.
+
+The turnover test bounds observed value by summing each minute's low and
+high times its volume. It checks whether assigning the entire residual to
+the official open or close separately could fit the daily traded value.
+An endpoint that fits is only a possibility. Other allocations can also fit.
+Excess shares or impossibility even across the full NSE price range block
+review. These checks assume comparable price units and volume definitions.
+
+Sensitivity counts use 75 regular five-minute bars, with 72 windows per day.
+For each window independently, could allocating up to the positive residual
+to the current bar or prior three bars change whether current volume exceeds
+their mean? This is a stress test at ratio 1, without a strategy threshold.
+The same residual cannot be allocated repeatedly in a single session.
+If the gap is entirely outside regular trading, regular ratios do not change.
+No bars, VWAP, signals or fills are modified. Overall alignment may still
+return exit 2 with a completed daily review. Raw basis remains unverified.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

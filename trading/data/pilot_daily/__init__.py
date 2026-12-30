@@ -114,10 +114,15 @@ def _compare_day(rows, later, ref):
     return outcomes
 
 
-def compare(path, reviewed_at, daily, decoded):
+def compare(path, reviewed_at, daily, decoded, *, volume_reference=None):
+    from . import volume
+
     if reviewed_at < REVIEWED_AT:
         raise ValueError("Daily evidence unavailable at cutoff")
-    document = json.loads(_read(path, REFERENCE_PIN))
+    if volume_reference is not None and path is not None:
+        raise ValueError("Choose one daily reference")
+    extended = volume.load(volume_reference, reviewed_at) if volume_reference is not None else None
+    document = extended["daily"] if extended else json.loads(_read(path, REFERENCE_PIN))
     dates = document["dates"]
     keys = {(s, d) for s in reader.SAMPLE for d in DAYS}
     if (
@@ -151,8 +156,11 @@ def compare(path, reviewed_at, daily, decoded):
         ]
         if issues:
             conflicts.append(dict(symbol=symbol, day=day.isoformat(), fields=issues))
+    details = volume.analyze(daily, later, extended) if extended else None
+    blocked = conflicts or (details and details["status"] == "BLOCKED")
     return dict(
-        status="BLOCKED" if conflicts else "REVIEW",
+        **({"volume_review": details} if details else {}),
+        status="BLOCKED" if blocked else "REVIEW",
         retrospective_only=True,
         daily_records_compared=len(daily),
         independent_minutes_compared=0,

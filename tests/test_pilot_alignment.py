@@ -252,3 +252,30 @@ def test_daily_integration(local, tmp_path, monkeypatch):
     assert not any(
         k in json.dumps(check) for k in ("100.00", str(volume), str(volume + 1), str(ref))
     )
+
+
+def test_volume_integration(local, tmp_path, monkeypatch):
+    from trading.data.pilot_daily import volume
+    from trading.domain.encoding import canonical_json
+
+    daily = alignment.pilot_daily
+    expected = sum(400 + i for i in range(375)) + 11
+    rows = {
+        s: dict(prices=["100.00", "101.00", "99.00", "100.00", "100.00"], volume=expected)
+        for s in reader.SAMPLE
+    }
+    doc = dict(source_sha256=daily.PINS, dates={str(d): rows for d in DAYS})
+    turnover = {str(d): {s: expected * 10000 for s in reader.SAMPLE} for d in DAYS}
+    raw = canonical_json(dict(daily=doc, press_sha256=volume.PR_PINS, turnover_paise=turnover))
+    ref = tmp_path / "volume"
+    ref.write_bytes(raw)
+    monkeypatch.setattr(volume, "VOLUME_PIN", hashlib.sha256(raw).hexdigest())
+    monkeypatch.setattr(volume, "REFERENCE_PIN", hashlib.sha256(canonical_json(doc)).hexdigest())
+    result = alignment.review(local[0], volume.REVIEWED_AT, volume_reference=ref)
+    assert result["status"] == "BLOCKED" and result["checked_prices"] == 0
+    review = result["daily_comparison"]["volume_review"]
+    assert review["status"] == "REVIEW"
+    assert review["later_shares"] == 25 and review["residual_shares"] == 250
+    assert review["turnover_tests"] == {"both_possible": 25}
+    assert sum(review["sensitivity"].values()) == 1800
+    assert sum(s["later_minutes"] for s in review["sessions"]) == 245
