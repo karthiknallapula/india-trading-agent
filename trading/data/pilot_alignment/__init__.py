@@ -10,7 +10,7 @@ from typing import Literal
 from trading.domain.common import Identifier, Model, Sha256, UtcTimestamp
 from trading.domain.manifest import SourceRecord
 
-from .. import pilot_calendar, pilot_references, pilot_review, pilot_securities
+from .. import pilot_actions, pilot_calendar, pilot_references, pilot_review, pilot_securities
 from ..analytics_reader import __main__ as reader
 from ..connectivity import archive
 from ..connectivity.scope import DAYS
@@ -61,6 +61,11 @@ def _basis(directory, pin, history, references, received, reviewed_at):
         key = row.symbol, row.day
         if key in result or row.day not in DAYS or reader.SAMPLE.get(row.symbol) != row.isin:
             raise ValueError("Invalid basis identity")
+        if row.price_basis == "RAW" and sources[row.source_id].source_sha256 in {
+            *pilot_actions.PINS.values(),
+            pilot_actions.SUMMARY_PIN,
+        }:
+            raise ValueError("Action review cannot attest to raw prices")
         result[key] = row.price_basis
     return result
 
@@ -136,6 +141,7 @@ def review(
         source_authenticity="NOT_CHECKED",
         calendar=pilot_calendar.compare(daily, reviewed_at, session_gaps),
         nse_securities=nse,
+        corporate_actions=pilot_actions.for_capture(received, reviewed_at),
         instrument_days=len(daily),
         regular_minutes=prior["history"]["valid_minutes"],
         excluded_minutes=excluded,

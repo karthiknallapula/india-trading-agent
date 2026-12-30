@@ -213,3 +213,19 @@ def test_nse_summary_does_not_supply_raw_basis(local, tmp_path, monkeypatch):
     assert result["nse_securities"]["reference_ticks_compared"] == 0
     assert result["status"] == "BLOCKED" and result["checked_prices"] == 0
     assert result["evidence_gaps"]["BASIS_MISSING"] == 25
+
+
+def test_action_review_cannot_supply_raw_basis(tmp_path, basis, monkeypatch):
+    actions = alignment.pilot_actions
+    digest = basis["sources"][0]["source_sha256"]
+    monkeypatch.setattr(actions, "SUMMARY_PIN", digest)
+    refs = dict(bundle_sha256=basis["references_sha256"], as_of=basis["as_of"])
+    with pytest.raises(ValueError, match="cannot attest"):
+        alignment._basis(
+            tmp_path,
+            write_basis(tmp_path, basis),
+            basis["history_sha256"],
+            refs,
+            LATER,
+            REVIEWED_AT,
+        )

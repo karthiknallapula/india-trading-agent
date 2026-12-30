@@ -682,6 +682,40 @@ The dated observations do not assert exact revision times, original
 publication times or unadjusted Upstox prices. Existing evidence gaps remain
 until the separate reference and basis checks succeed.
 
+### M2.4.21 corporate actions and historical adjustment policy
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_actions
+uv run --locked --offline python -m trading.data.pilot_actions --evidence $privateDir
+```
+
+The first command prints the stored review. The second checks exact private
+snapshots against PINS and reconstructs the findings. Keep all files outside
+the checkout. Source names and query parameters for the December 30 review:
+
+- [NSE actions](https://www.nseindia.in/api/corporates-corporateActions?index=equities&from_date=14-12-2026&to_date=30-12-2026)
+  with index=equities and to_date=30-12-2026. actions01.json and actions14.json
+  start on December 1 and 14. Each SYMBOL.json uses symbol=SYMBOL and
+  from_date=01-01-2026. Both market queries agree on all 15 overlapping
+  rows after accounting for order and duplicates. No pilot ex-date appeared
+  from December 14 through the snapshot on December 30.
+- Two earlier bank dividend rows carry different ISINs from their matching
+  ex-date NSE-listed CM security files (June 19 and August 3). The checker
+  searches both symbols and all observed ISINs. It never links the older
+  identifiers automatically or treats those earlier rows as December events.
+- [November 18 reply](https://community.upstox.com/t/18014/3) and
+  [December 28 reply](https://community.upstox.com/t/19658/2), saved as
+  18014.json and 19658.json from the corresponding community topic JSON.
+  Both describe adjustments for splits and bonuses and no dividend adjustment.
+  They disagree about demergers. This interpretation was reviewed manually.
+
+The alignment report includes retrospective context only for eligible
+receipts through December 29 IST and reviews on or after the evidence cutoff.
+December 30 was still in progress at retrieval. Missing events cannot certify
+the provider's history or the absence of revisions. The exact snapshots
+and summary cannot be used as RAW attestations. No candles are rewritten,
+no tick checks are unlocked and no publication or trading approval follows.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
