@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--sha256")
     parser.add_argument("--basis-sha256")
     parser.add_argument("--nse-summary", type=Path)
+    parser.add_argument("--daily-reference", type=Path)
     args = parser.parse_args()
     try:
         result = review(reviewed_at=datetime.now(UTC), **vars(args))

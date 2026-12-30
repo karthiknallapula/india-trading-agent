@@ -10,7 +10,14 @@ from typing import Literal
 from trading.domain.common import Identifier, Model, Sha256, UtcTimestamp
 from trading.domain.manifest import SourceRecord
 
-from .. import pilot_actions, pilot_calendar, pilot_references, pilot_review, pilot_securities
+from .. import (
+    pilot_actions,
+    pilot_calendar,
+    pilot_daily,
+    pilot_references,
+    pilot_review,
+    pilot_securities,
+)
 from ..analytics_reader import __main__ as reader
 from ..connectivity import archive
 from ..connectivity.scope import DAYS
@@ -64,8 +71,10 @@ def _basis(directory, pin, history, references, received, reviewed_at):
         if row.price_basis == "RAW" and sources[row.source_id].source_sha256 in {
             *pilot_actions.PINS.values(),
             pilot_actions.SUMMARY_PIN,
+            *pilot_daily.PINS.values(),
+            pilot_daily.REFERENCE_PIN,
         }:
-            raise ValueError("Action review cannot attest to raw prices")
+            raise ValueError("Review evidence cannot attest to raw prices")
         result[key] = row.price_basis
     return result
 
@@ -80,6 +89,7 @@ def review(
     sha256=None,
     basis_sha256=None,
     nse_summary=None,
+    daily_reference=None,
 ):
     if (directory is None) != (sha256 is None) or (basis_sha256 is not None and directory is None):
         raise ValueError("Incomplete reference selection")
@@ -111,6 +121,12 @@ def review(
         if nse_summary is not None
         else None
     )
+    comparison = (
+        pilot_daily.compare(daily_reference, reviewed_at, daily, decoded)
+        if daily_reference is not None
+        else None
+    )
+    daily_blocked = comparison is not None and comparison["status"] == "BLOCKED"
     fields = Counter()
     failures = []
     checked = minutes = 0
@@ -136,11 +152,12 @@ def review(
     return dict(
         schema_version=1,
         scope="upstox-pilot-alignment",
-        status="BLOCKED" if gaps or failures else "REVIEW",
+        status="BLOCKED" if gaps or failures or daily_blocked else "REVIEW",
         retrospective_only=True,
         source_authenticity="NOT_CHECKED",
         calendar=pilot_calendar.compare(daily, reviewed_at, session_gaps),
         nse_securities=nse,
+        daily_comparison=comparison,
         corporate_actions=pilot_actions.for_capture(received, reviewed_at),
         instrument_days=len(daily),
         regular_minutes=prior["history"]["valid_minutes"],

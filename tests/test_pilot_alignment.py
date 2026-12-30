@@ -229,3 +229,26 @@ def test_action_review_cannot_supply_raw_basis(tmp_path, basis, monkeypatch):
             LATER,
             REVIEWED_AT,
         )
+
+
+def test_daily_integration(local, tmp_path, monkeypatch):
+    daily = alignment.pilot_daily
+    volume = sum(400 + i for i in range(375))
+    rows = {
+        s: dict(prices=["100.00", "101.00", "99.00", "100.00", "100.00"], volume=volume + 1)
+        for s in reader.SAMPLE
+    }
+    ref = tmp_path / "daily"
+    raw = json.dumps(dict(source_sha256=daily.PINS, dates={str(d): rows for d in DAYS})).encode()
+    ref.write_bytes(raw)
+    monkeypatch.setattr(daily, "REFERENCE_PIN", hashlib.sha256(raw).hexdigest())
+    report = alignment.review(local[0], daily.REVIEWED_AT, daily_reference=ref)
+    assert report["status"] == "BLOCKED" and report["checked_prices"] == 0
+    check = report["daily_comparison"]
+    assert check["status"] == "REVIEW" and check["daily_records_compared"] == 25
+    assert check["outcomes"]["regular_volume"] == {"below": 25}
+    assert check["outcomes"]["observed_volume"] == {"partial_equal": 5, "equal": 20}
+    assert check["outcomes"]["later_close_vs_last"] == {"equal": 25}
+    assert not any(
+        k in json.dumps(check) for k in ("100.00", str(volume), str(volume + 1), str(ref))
+    )

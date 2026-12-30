@@ -716,6 +716,45 @@ the provider's history or the absence of revisions. The exact snapshots
 and summary cannot be used as RAW attestations. No candles are rewritten,
 no tick checks are unlocked and no publication or trading approval follows.
 
+### M2.4.22 independent NSE daily comparison
+
+Use the private five-day reference with the reconciled minute capture.
+The optional first command rebuilds it from the five exact final CM archives
+listed in trading/data/pilot_daily, available from [NSE reports](https://www.nseindia.in/all-reports)
+under https://nsearchives.nseindia.in/content/cm/. Choose a new output file.
+Keep all source and reference files outside Git and cloud sync.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_daily $privateDir $dailyPath
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --daily-reference $dailyPath
+```
+
+Only the exact reviewed reference bytes are accepted. Reproduction checks
+the ZIP member, trade and business dates, exchange, segment, session, EQ
+identity, lot, numeric precision, price range and volume. The comparison
+uses original prices without rounding or adjustments. No network or token
+is needed. Only aggregate counts and conflicting dates, symbols and field
+names are reported.
+
+Read daily_comparison separately from the overall alignment status.
+
+- Each outcome compares the provider value to the NSE value. For example,
+  regular_volume below means the regular candles sum to less than NSE.
+- Regular prices and volume use 09:15 through 15:29 IST. Opening auction
+  inclusion is unknown. Compare 09:15 open with OpnPric without imputing
+  a pre-open print. Compare the regular close and the last positive-volume
+  later candle separately with ClsPric and LastPric.
+- Observed highs, lows and volumes also include positive-volume rows
+  from 15:30 through 15:39. Zero-volume placeholders cannot set extremes.
+  A partial window with an equal sum remains partial_equal. Preserve all
+  exclusions from the regular grid. Extra sessions and provider conventions
+  may affect daily totals.
+- Observed prices outside the NSE range or volume above the NSE total
+  block reconciliation for investigation. Other differences remain REVIEW.
+  Calendar, adjustment and tick evidence gates still apply. Overall exit 2
+  with JSON can therefore accompany daily REVIEW. An input failure exits 2
+  without JSON. Daily evidence cannot certify intraday prices or raw basis.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
