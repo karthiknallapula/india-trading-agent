@@ -89,7 +89,17 @@ ATR = FeatureSpec(minutes=1, name="atr", period=3, required=False)
 def paired(feed, commit, *, case="base", fees="A", rms_charge=None):
     if feed.dataset.source.generator_version != SESSION:
         raise ValueError("Expected paired session fixture")
-    session = feed.dataset.sessions[-1]
+    return _paired_session(
+        feed.dataset.sessions[-1],
+        feed.dataset.source.seed,
+        commit,
+        case=case,
+        fees=fees,
+        rms_charge=rms_charge,
+    )
+
+
+def _paired_session(session, seed, commit, *, case="base", fees="A", rms_charge=None):
     day = session.trade_date
     start = session.open_at
     bands = []
@@ -164,7 +174,7 @@ def paired(feed, commit, *, case="base", fees="A", rms_charge=None):
         screen=screen,
         clock=Clock(),
         initial_cash=policy.opening,
-        seed=feed.dataset.source.seed,
+        seed=seed,
         calendar_policy="paired-calendar-v1",
         reference_policy="paired-reference-v1",
         algorithm="indicators-v1",

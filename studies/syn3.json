@@ -1,0 +1,15 @@
+{
+  "mode": "SYNTHETIC_ONLY",
+  "recipe": "syn-2-v1",
+  "seed": 7319,
+  "fees": "A",
+  "strategy": "paired-rsi-v1",
+  "capital": "RESET_DAILY",
+  "development": ["2026-01-06", "2026-01-07"],
+  "validation": ["2026-01-08", "2026-01-09"],
+  "holdout": ["2026-01-12"],
+  "daily_gross": {"W0": 0, "W1": 32, "W2": 8},
+  "daily_net_sign": {"W0": -1, "W1": 1, "W2": -1},
+  "selection": "NONE",
+  "trading_authorized": false
+}

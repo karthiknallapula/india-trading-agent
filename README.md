@@ -2792,3 +2792,39 @@ SYN-1 daily accounting and records its world digest in its summary. Only
 alone does not certify the expected outcome. The price changes are planted
 to test cost accounting. No strategy selection, holdout or trading decision
 is made.
+
+## SYN-3 synthetic walk-forward rehearsal (M1)
+
+[The fixed registration](studies/syn3.json) declares a new seed and three
+paired controls. The fictional January 6–7 sessions are development, January
+8–9 are validation and January 12 is reserved. Each evaluation advances one
+session with expanding history. There is no fitting or strategy selection.
+The initial warm-up supplies history only. Daily cash resets and the paired
+strategy remain fixed. Fee schedules carry dates, so each replay date has a
+separately frozen RunSpec and experiment ID.
+
+Use a clean checkout with locked dependencies installed. Git runs locally
+during preflight to check the committed registration, its pinned SHA-256
+and the checkout. The replay itself needs no network, Git or broker access.
+
+```sh
+uv run --locked --offline python -m trading.simulation.walkforward prepare
+uv run --locked --offline python -m trading.simulation.walkforward open
+uv run --locked --offline python -m trading.simulation.walkforward verify
+```
+
+- **prepare** freezes the five specifications, then generates and replays
+  only the first four sessions in each world. The validation receipt binds
+  the results, world definitions and canonical exports.
+- **open** checks the same revision and earlier evidence, then exclusively
+  creates the opening record before generating any reserved observation.
+  It checks the earlier inputs remain unchanged and replays only the final
+  session. A failed or interrupted opening consumes the attempt.
+- **verify** checks the four linked records and both sets of canonical exports
+  without replaying. Keep the same revision and retain the complete directory
+  under `runs/syn3/<registration SHA-256>/`.
+
+The opening limit applies to this local registry. An operator who can erase or
+replace the registry or run another checkout can reproduce the public synthetic
+inputs. These controls rehearse study procedures only. A real holdout still
+requires independent custody. No historical acceptance or trading is authorized.

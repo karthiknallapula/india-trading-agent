@@ -57,6 +57,17 @@ def _shift(row, sid, shift, jump):
     )
 
 
+def _dated_session(base, day):
+    if day == base.trade_date:
+        return base
+    shift = day - base.trade_date
+    times = dict(open_at=base.open_at + shift, close_at=base.close_at + shift)
+    segment = base.segments[0].model_copy(update=times)
+    return base.model_copy(
+        update=dict(session_id=f"syn1-{day}", trade_date=day, segments=(segment,), **times)
+    )
+
+
 def _prefixes(plan, *, shocks=True):
     data = generate_session(plan.seed)
     base = data.sessions[-1]
@@ -66,12 +77,8 @@ def _prefixes(plan, *, shocks=True):
     for index in range(1, plan.sessions):
         day += timedelta(days=3 if day.weekday() == 4 else 1)
         shift = day - base.trade_date
-        sid = f"syn1-{day}"
-        times = dict(open_at=base.open_at + shift, close_at=base.close_at + shift)
-        segment = base.segments[0].model_copy(update=times)
-        session = base.model_copy(
-            update=dict(session_id=sid, trade_date=day, segments=(segment,), **times)
-        )
+        session = _dated_session(base, day)
+        sid = session.session_id
         # A temporary shock leaves the next day's reference prices unchanged.
         shock = Decimal("1.00") if index % 2 else Decimal("-1.00")
         candles = tuple(
@@ -149,7 +156,7 @@ def _reconcile(report, economic, policy, session):
     )
 
 
-def _day(folder, data, plan):
+def _day(folder, data, plan, *, expected_spec=None):
     if (
         data.source.kind != SourceKind.SYNTHETIC
         or data.source.generator_version != SESSION
@@ -159,6 +166,8 @@ def _day(folder, data, plan):
     folder.mkdir()
     feed = FrozenFeed(publish_dataset(folder / "input", data))
     scenario = paired(feed, plan.commit, fees=plan.fees)
+    if expected_spec is not None and scenario.run != expected_spec:
+        raise ValueError("Frozen run specification changed")
     with closing(Session(folder / "ledger", feed, scenario)) as replay:
         report = replay.play()
         files = {
