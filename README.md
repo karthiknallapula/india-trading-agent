@@ -2727,3 +2727,34 @@ times and quantities must agree with the export. The recorded cancellation
 fence remains an input. The paired checker rejects per-intent start overrides
 and demand above slot capacity. Priority allocation and partial executions
 under scarce liquidity require separate validation before widening scope.
+
+## SYN-1 offline multi-session rehearsal (M1)
+
+Use a clean checkout with locked dependencies already installed. Choose a fresh
+local output directory for each run.
+
+```sh
+uv run --locked --offline python -m trading.simulation.multisession --root runs/syn1 --commit "$(git rev-parse HEAD)" --sessions 3 --seed 42 --fees A
+```
+
+The caller supplies a full lowercase commit ID as a label. The runner never
+invokes Git or verifies the checkout. It accepts no dataset or broker inputs.
+The plan fixes the seed, fee scenario A or B, recipe and 2–20 replay dates.
+The cap bounds repeated publication of growing histories.
+
+Recipe `syn-1-v1` starts with the paired M1 fixture and its eight-minute warm-up.
+Each additional fictional weekday repeats the 24-minute session with shifted
+timestamps and a temporary alternating +1 or −1 ALPHA price change during
+minutes 11 through 19 (zero-based). The seed controls the template volumes.
+Each replay sees history through that day only. M1 controls availability within
+the session. Each day starts with 10,000 and a new ledger. Totals sum daily
+results without compounding. These short, repeated fixtures exercise software
+and provide no estimate of strategy performance.
+
+Keep the run directory together. `plan.json` describes the transformation of
+the base fixture. Each dated directory holds the frozen input, isolated ledger,
+run specification, bars, report and event exports. `summary.json` binds the plan,
+manifests and export hashes and appears only after every day closes flat and
+reconciles. An incomplete directory is diagnostic only. Compare canonical exports
+across reruns. SQLite files contain instance-specific identifiers.
+Historical acceptance, holdout evaluation and trading remain outside this run.
