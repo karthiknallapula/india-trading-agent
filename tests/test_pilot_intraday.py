@@ -47,8 +47,12 @@ def minute(symbol="TCS", day=DAYS[0], i=0):
 
 @pytest.fixture
 def manifest(retained):
+    return synthetic_manifest(retained[2][0])
+
+
+def synthetic_manifest(history):
     return dict(
-        history_sha256=retained[2][0],
+        history_sha256=history,
         as_of=LATER.isoformat(),
         scope="NSE-CM-EQ",
         session="CONTINUOUS_ONLY",

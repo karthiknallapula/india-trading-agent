@@ -1045,6 +1045,34 @@ Without a current authenticated pin, leave the decision blocked.
 Run `uv run --locked pytest -q tests/test_pilot_approvals.py` for examples
 with disposable test keys and synthetic data only.
 
+## M2.5.6D synthetic approval rehearsal
+
+Run the same rehearsal as CI from a checkout with locked development
+dependencies already installed.
+
+```shell
+uv run --locked --offline pytest -q -s tests/test_approval_rehearsal.py
+```
+
+The rehearsal uses a fresh temporary store, fixed test dates, a synthetic
+revision and disposable in-memory Ed25519 keys. It blocks network sockets
+and subprocesses during the exercise. No credentials or private files are
+required. The test signs the policy and frozen plan before running each
+comparison. It then creates evidence, signs the assessment and verifies
+it against a test trust snapshot. Only aggregate results are printed.
+
+* Scope A must return SINGLE_SOURCE_REVIEWED. An expired trust snapshot,
+  altered proof or revoked owner receipt must block. Restoring the proof
+  must reproduce the original assessment before testing revocation.
+* Scope B exercises separate reviewer and owner signatures on a negative
+  test case. Reproducing all 9,375 synthetic matches must still yield zero
+  independent minutes and BLOCKED. A separate control isolates the synthetic
+  source label with otherwise complete simulated evidence.
+
+Both scopes must keep dataset acceptance, M3 release and trading blocked.
+A passing rehearsal validates the software path only. It grants no rights,
+enrolls no identities and creates no reusable approval.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
