@@ -2828,3 +2828,37 @@ The opening limit applies to this local registry. An operator who can erase or
 replace the registry or run another checkout can reproduce the public synthetic
 inputs. These controls rehearse study procedures only. A real holdout still
 requires independent custody. No historical acceptance or trading is authorized.
+
+## SYN-4 read-only synthetic evaluation (M1)
+
+Run in the checkout retaining the completed SYN-3 registry from `23f36bb`.
+
+```sh
+uv run --locked --offline python -m trading.simulation.evaluation
+```
+
+The command emits canonical JSON on stdout. It reads the original registration,
+the pinned completion receipt, its linked evidence, both result sets and all
+five daily exports per world and date. It never calls Git, generates inputs,
+opens the holdout or writes to the registry. A fresh clone lacks the ignored
+evidence. Missing or altered evidence returns `BLOCKED` and exit code 2.
+Keep the original registry intact. Do not repeat the study for this report.
+
+The trial log accounts for all three fixed controls, including failures.
+A control failure suppresses the family summary. Repeating this analysis
+of the same runs does not create new trials. The report separates development,
+validation and holdout results. The all-days view is descriptive only.
+
+- A trade is a closed episode. Net per trade uses total realized gross less
+  finalized variable fees divided by total closed episodes. Daily fee rounding
+  is retained. Net per session also deducts fixed costs, including on idle days.
+- Each bootstrap draw takes an entire day with all its trades. The evaluator
+  enumerates all ordered resamples with replacement, up to 5^5 for this study.
+  The 95% bounds use the inverse empirical CDF at 2.5% and 97.5%. Means are
+  rounded half up to six decimal places. A single day has no interval. Equal
+  bounds are flagged as degenerate. A zero-trade resample prevents a per-trade
+  interval. These diagnostics cannot establish market uncertainty.
+- A Bonferroni adjustment helper counts every registered control, including
+  failures. SYN-3 registered no hypothesis test, so adjusted values remain
+  null. No strategy ranking, statistical significance or trading decision
+  follows from the planted outcomes.
