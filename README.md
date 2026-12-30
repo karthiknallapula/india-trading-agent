@@ -945,6 +945,12 @@ Review intervening notices and update tests before extending it. This rule
 window does not imply historical data coverage, availability before open,
 verified raw candle prices or trading approval.
 
+## M2.5.6A historical data acceptance standard
+
+The [unsigned proposal](docs/historical-acceptance.md) maps all fixed-pilot
+readiness codes to evidence requirements, correction rules and permitted
+limitations. No data approval or change to the diagnostic is implied.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
