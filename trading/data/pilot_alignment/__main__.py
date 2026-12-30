@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--session-sha256")
     parser.add_argument("--readiness", action="store_true", help="Aggregate-only acceptance gaps")
     parser.add_argument("--native", help="Five-minute pin or auto for exactly one archive")
+    parser.add_argument("--intraday", type=Path, help="Local minute reference manifest")
+    parser.add_argument("--intraday-sha256", help="Expected SHA-256 of the manifest")
     args = parser.parse_args()
     try:
         result = review(reviewed_at=datetime.now(UTC), **vars(args))

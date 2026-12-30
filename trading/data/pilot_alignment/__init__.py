@@ -100,7 +100,11 @@ def review(
     session_sha256=None,
     readiness=False,
     native=None,
+    intraday=None,
+    intraday_sha256=None,
 ):
+    if (intraday is None) != (intraday_sha256 is None) or (intraday is not None and not readiness):
+        raise ValueError("Minute comparison requires readiness, manifest and digest")
     if native is not None and not readiness:
         raise ValueError("Native selection requires readiness")
     if readiness and snapshot is None:
@@ -201,11 +205,18 @@ def review(
     )
     if not readiness:
         return result
+    from .intraday import compare
     from .readiness import summarize, verify_native
+
+    candidate = (
+        compare(intraday, intraday_sha256, history, received, reviewed_at, daily)
+        if intraday is not None
+        else None
+    )
 
     cross = (
         verify_native(native, report, reviewed_at, history, snapshot)
         if native is not None
         else None
     )
-    return summarize(result, prior, cross, reviewed_at)
+    return summarize(result, prior, cross, reviewed_at, candidate=candidate)

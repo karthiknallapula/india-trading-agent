@@ -52,3 +52,6 @@ NSE_daily_reference.json
 NSE_volume_reference.json
 PR??????.zip
 session_quantities.json
+
+intraday_reference.json
+*.ita-minutes

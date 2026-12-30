@@ -865,6 +865,55 @@ cannot clear external reviews or authorize backtesting, paper or live trading.
 Only aggregate counts and review labels are returned alongside dates and scope.
 Keep all original evidence and detailed alignment output private.
 
+## M2.4.26 offline one-minute comparison
+
+Optional readiness inputs compare a separately supplied series against the
+same verified regular minutes used for aggregation. Keep both files outside
+the checkout. Use an independently retained digest of the manifest bytes.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --readiness --intraday $manifestPath --intraday-sha256 $manifestPin
+```
+
+The private UTF-8 JSON manifest uses schema version 1 and these fields.
+
+| Field | Required content |
+|---|---|
+| history_sha256 | Exact retained one-minute archive pin |
+| as_of | Aware timestamp at or after both receipts and no later than review |
+| scope, interval | NSE-CM-EQ, ONE_MINUTE_START_IST |
+| session, price_basis, volume_unit | CONTINUOUS_ONLY, RAW_INR, SHARES |
+| source | One SourceRecord for the supplied series, retrieved after the final regular session, with PERMITTED rights |
+
+The source declares source_id, source_sha256, kind, retrieved_at, rights_status
+and terms_reference. SYNTHETIC requires generator_id, generator_version and seed.
+PUBLIC_REFERENCE requires an HTTPS source_url. Known Upstox origins are rejected.
+A URL and digest cannot prove independence. Verify redistribution and use rights,
+original bytes, transformations, upstream provider, time convention, auction
+treatment and adjustment policy separately before relying on a real comparison.
+
+Beside the manifest, store the exact series bytes as
+`<source_sha256>.ita-minutes`. Each file is limited to 3,000,000 bytes.
+Example of the series format with one invented row for a partial comparison
+
+```json
+{"rows":[{"symbol":"TCS","isin":"INE467B01029","start":"2026-12-14T09:15:00+05:30","prices":["100","101","99","100"],"volume":400}]}
+```
+
+Use unique regular minute starts, exact symbol and ISIN, decimal strings in
+open/high/low/close order and positive integer shares. Order is immaterial.
+Duplicate keys, duplicate or out-of-grid rows, bad OHLC, wrong scope and
+failed integrity checks stop the run without JSON. No rounding, timestamp
+shifts, filling or after-close rows are allowed.
+
+Read `intraday_reference` for candidate coverage, exact matches, missing
+minutes, mismatched minutes and per-field counts. A minute can differ in
+multiple fields. Missing minutes and disagreements raise separate blockers.
+A complete match returns REVIEW for this comparison only. Synthetic and
+unverified sources contribute zero to `independent_minutes_compared`.
+Readiness remains BLOCKED with exit 2. Omitting both options leaves the
+comparison NOT_CHECKED. The command never downloads reference data.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

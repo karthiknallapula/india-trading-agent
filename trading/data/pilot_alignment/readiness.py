@@ -13,7 +13,7 @@ def verify_native(pin, report, reviewed_at, history, snapshot):
     return native_five.compare(pin, reference, reviewed_at, after_close=True)
 
 
-def summarize(alignment, prior, native, reviewed_at):
+def summarize(alignment, prior, native, reviewed_at, *, candidate=None):
     """Project verified results only. Missing optional checks never count as passes."""
     aggregation = prior["aggregation"]
     days = alignment["instrument_days"]
@@ -49,6 +49,11 @@ def summarize(alignment, prior, native, reviewed_at):
         "POINT_IN_TIME_AVAILABILITY",
         "INDEPENDENT_ACCEPTANCE",
     ]
+    if candidate is not None:
+        if candidate["missing"]:
+            blockers.append("INTRADAY_REFERENCE_INCOMPLETE")
+        if candidate["mismatched"]:
+            blockers.append("INTRADAY_REFERENCE_CONFLICT")
     if alignment["reference_days"] != days:
         blockers.append("DATED_INSTRUMENT_AND_SESSION_COVERAGE")
     if any(code.startswith("BASIS_") for code in gaps):
@@ -112,6 +117,7 @@ def summarize(alignment, prior, native, reviewed_at):
             volume_warnings=aggregation["volume_moves"]["total"],
         ),
         same_provider=cross,
+        intraday_reference=candidate if candidate is not None else dict(status="NOT_CHECKED"),
         independent_minutes_compared=0,
         alignment=dict(
             status=alignment["status"],
