@@ -98,7 +98,13 @@ def review(
     volume_reference=None,
     session_evidence=None,
     session_sha256=None,
+    readiness=False,
+    native=None,
 ):
+    if native is not None and not readiness:
+        raise ValueError("Native selection requires readiness")
+    if readiness and snapshot is None:
+        snapshot = pilot_review.single_snapshot()
     if (session_evidence is None) != (session_sha256 is None) or (
         session_evidence is not None and volume_reference is None
     ):
@@ -108,7 +114,9 @@ def review(
     if history is None:
         (path,) = archive.directory().glob(f"*{archive.SUFFIX}")
         history = path.stem
-    prior = pilot_review.review(snapshot, reviewed_at, history_pin=history, report=report)
+    prior = pilot_review.review(
+        snapshot, reviewed_at, history_pin=history, report=report, aggregate=readiness
+    )
     if prior["status"] != "REVIEW" or not prior["baseline_match"]:
         raise ValueError("Unreconciled history")
     received, quality, decoded = archive.verified_batch(history)
@@ -169,7 +177,7 @@ def review(
         if counts:
             fields.update(counts)
             failures.append(dict(symbol=key[0], day=key[1].isoformat(), off_tick=dict(counts)))
-    return dict(
+    result = dict(
         schema_version=1,
         scope="upstox-pilot-alignment",
         status="BLOCKED" if gaps or failures or daily_blocked else "REVIEW",
@@ -191,3 +199,13 @@ def review(
         off_tick=dict(fields),
         failures=failures,
     )
+    if not readiness:
+        return result
+    from .readiness import summarize, verify_native
+
+    cross = (
+        verify_native(native, report, reviewed_at, history, snapshot)
+        if native is not None
+        else None
+    )
+    return summarize(result, prior, cross, reviewed_at)

@@ -1,6 +1,7 @@
 """Check local pilot coverage and, with pinned evidence, historical tick alignment."""
 
 import argparse
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,10 +23,22 @@ def main():
     parser.add_argument("--volume-reference", type=Path)
     parser.add_argument("--session-evidence", type=Path)
     parser.add_argument("--session-sha256")
+    parser.add_argument("--readiness", action="store_true", help="Aggregate-only acceptance gaps")
+    parser.add_argument("--native", help="Five-minute pin or auto for exactly one archive")
     args = parser.parse_args()
     try:
         result = review(reviewed_at=datetime.now(UTC), **vars(args))
-    except (OSError, ValueError, ArithmeticError, RecursionError, KeyError, TypeError):
+    except (
+        EOFError,
+        zlib.error,
+        AttributeError,
+        OSError,
+        ValueError,
+        ArithmeticError,
+        RecursionError,
+        KeyError,
+        TypeError,
+    ):
         parser.exit(
             2, "BLOCKED. Check prior report, archive selection, evidence, pins and dates.\n"
         )

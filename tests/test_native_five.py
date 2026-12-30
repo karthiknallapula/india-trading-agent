@@ -253,3 +253,26 @@ def test_recomputed_pin_cannot_hide_inconsistent_metadata(reference):
     tampered = native.private_store.publish(native.canonical_json(doc), *native.STORE)
     with pytest.raises(ValueError, match="archive mismatch"):
         native.compare(tampered, reference, NOW)
+
+
+def test_readiness_same_provider_only():
+    from trading.data import pilot_alignment
+
+    body = inputs()
+    capture([equity(s, i) for s, i in reader.SAMPLE.items()], AT)
+    report = pilot._save(*pilot._batch(body, AT), AT)
+    archive.store(body, LATER)
+    ref = native.prepare(report, NOW)
+    pin = native.store(payload(after_close_volume=1), ref, NOW)
+    result = pilot_alignment.review(report, NOW, readiness=True, native="auto")
+    assert result["same_provider"]["matched"] == 1875
+    assert result["same_provider"]["after_close_windows"] == {"match": 45, "partial_equal": 5}
+    assert "PARTIAL_AFTER_CLOSE_COVERAGE" in result["blockers"]
+    assert "INDEPENDENT_INTRADAY_COMPARISON" in result["blockers"]
+    assert result["independent_minutes_compared"] == 0 and result["status"] == "BLOCKED"
+    assert pin not in json.dumps(result)
+    other = native.store(payload(lambda rows: rows.pop(0)), ref, NOW)
+    result = pilot_alignment.review(report, NOW, readiness=True, native=other)
+    assert {"NATIVE_FIVE_CONFLICT", "AFTER_CLOSE_CONFLICT"} <= set(result["blockers"])
+    with pytest.raises(ValueError):
+        pilot_alignment.review(report, NOW, readiness=True, native="auto")

@@ -832,6 +832,39 @@ models coincide. Even an exact fit stays REVIEW with attribution unverified.
 Missing evidence is counted separately. No candle is changed and the full
 alignment output still contains private quantities.
 
+## M2.4.25 historical pilot readiness
+
+Use the existing alignment command with `--readiness` for an aggregate-only
+report. Supply the diagnostic report filename and optionally the existing
+local evidence arguments. The second example requires exactly one retained
+native five-minute archive and a pinned volume reference.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --readiness
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --readiness --native auto --volume-reference $volumePath
+```
+
+Replace `auto` with an explicit native pin for multiple archives. The same
+history pin, snapshot pin and review cutoff apply across comparisons. No
+download, token, data publication or order action occurs. Omitting an optional
+input leaves that comparison unchecked. Invalid selected evidence stops the
+command with exit 2 and no JSON. A valid readiness report also returns exit 2
+with JSON because historical acceptance remains BLOCKED. Check stdout before
+parsing. Existing alignment output without this flag is unchanged.
+
+| Evidence | Interpretation and remaining work |
+|---|---|
+| Coverage | Reconcile the prior capture, 25 regular grids and 1,875 local bars. Review flagged volume changes and keep later prints excluded. |
+| Same provider | Compare optional native OHLCV and later volume separately. Resolve conflicts and incomplete windows. Obtain independent intraday data for corroboration. |
+| Alignment | Verify dated instruments, sessions, interruptions, raw price basis and all 37,500 prices. Investigate off-tick values and prove availability at decision time. |
+| Daily | Compare pinned daily totals. Review phase quantities, residuals and volume sensitivity. A numerical fit cannot establish auction attribution. |
+| External review | Verify source authenticity, rights and retention, adjustments and corporate actions. Record independent acceptance separately. |
+
+The report lists outstanding checks under `blockers`. This retrospective tool
+cannot clear external reviews or authorize backtesting, paper or live trading.
+Only aggregate counts and review labels are returned alongside dates and scope.
+Keep all original evidence and detailed alignment output private.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

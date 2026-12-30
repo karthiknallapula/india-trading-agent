@@ -66,7 +66,7 @@ def write_basis(path, doc):
     return hashlib.sha256(raw).hexdigest()
 
 
-def run(local, path, refs, basis=None):
+def run(local, path, refs, basis=None, *, readiness=False):
     name, pin = local
     digest = save(path, refs)
     if basis is not None:
@@ -77,6 +77,7 @@ def run(local, path, refs, basis=None):
         directory=path,
         sha256=digest,
         basis_sha256=write_basis(path, basis) if basis else None,
+        readiness=readiness,
     )
 
 
@@ -281,3 +282,45 @@ def test_volume_integration(local, tmp_path, monkeypatch):
     assert sum(s["later_minutes"] for s in review["sessions"]) == 245
     assert review["session_review"]["provider_example"] == "NOT_AVAILABLE_AT_CUTOFF"
     assert review["session_review"]["outcomes"] == {"MISSING": 25}
+    summary = alignment.review(local[0], volume.REVIEWED_AT, volume_reference=ref, readiness=True)
+    assert summary["daily"]["outcomes"] == {"MISSING": 25}
+    assert summary["daily"]["records"] == 25
+    assert "VOLUME_REVIEW_MISSING" not in summary["blockers"]
+    assert "SESSION_VOLUME_ATTRIBUTION" in summary["blockers"]
+    assert summary["daily"]["days_with_residual"] == 25
+    assert "residual_shares" not in json.dumps(summary)
+    assert "PARTIAL_AFTER_CLOSE_COVERAGE" in summary["blockers"]
+
+
+def test_readiness_no_evidence(local, monkeypatch, capsys):
+    name, pin = local
+    monkeypatch.setattr(sys, "argv", ["check", name, "--readiness"])
+    assert cli.main() == 2
+    raw = capsys.readouterr().out
+    assert name not in raw and pin not in raw
+    result = json.loads(raw)
+    assert not result["accepted"] and result["status"] == "BLOCKED"
+    assert result["coverage"]["five_minute_bars"] == 1875
+    assert result["same_provider"] == {"status": "NOT_CHECKED"}
+    assert result["daily"]["status"] == "NOT_CHECKED"
+    assert {
+        "TICK_CHECK_INCOMPLETE",
+        "RAW_PRICE_BASIS",
+        "DAILY_COMPARISON_MISSING",
+        "NATIVE_FIVE_MISSING",
+    } <= set(result["blockers"])
+    for args in (["--native", "auto"], ["--readiness", "--native", "auto"]):
+        monkeypatch.setattr(sys, "argv", ["check", name, *args])
+        with pytest.raises(SystemExit, match="2"):
+            cli.main()
+        captured = capsys.readouterr()
+        assert not captured.out and name not in captured.err
+
+
+def test_readiness_full_retrospective(local, tmp_path, dated_bundle, basis):
+    result = run(local, tmp_path, dated_bundle, basis, readiness=True)
+    assert result["alignment"]["checked_prices"] == 37500
+    assert result["status"] == "BLOCKED" and result["alignment"]["status"] == "REVIEW"
+    assert "LATE_REFERENCES" in result["blockers"]
+    assert "RAW_PRICE_BASIS" not in result["blockers"]
+    assert "TICK_CHECK_INCOMPLETE" not in result["blockers"]
