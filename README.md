@@ -948,8 +948,8 @@ verified raw candle prices or trading approval.
 ## M2.5.6A historical data acceptance standard
 
 The [unsigned proposal](docs/historical-acceptance.md) maps all fixed-pilot
-readiness codes to evidence requirements, correction rules and permitted
-limitations. No data approval or change to the diagnostic is implied.
+readiness codes to separate single-source engineering and independent
+validation requirements. No data approval or change to the diagnostic is implied.
 
 ## M2.5.5 historical quality reports
 

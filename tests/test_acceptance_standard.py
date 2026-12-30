@@ -2,7 +2,6 @@
 
 import ast
 import inspect
-import re
 from pathlib import Path
 
 from trading.data.pilot_alignment import readiness
@@ -20,13 +19,21 @@ def test_every_pilot_blocker_has_one_class_and_source():
             codes.add(ast.literal_eval(node.args[0]))
 
     doc = Path(__file__).resolve().parents[1] / "docs" / "historical-acceptance.md"
-    rows = re.findall(
-        r"^\| ([A-Z_]+) \| ([^|]+) \| (Required|Correct|Limited) \| ([^|]+) \|$",
-        doc.read_text(encoding="utf-8"),
-        re.MULTILINE,
-    )
-    classes = {code: kind for code, _, kind, _ in rows}
+    rows = [
+        line.strip("|").split(" | ")
+        for line in doc.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| ") and line.count("|") == 6 and not line.startswith("| Code |")
+    ]
+    classes = {}
+    for code, source, a, b, note in rows:
+        assert source.strip() and note.strip()
+        assert b in {"Required", "Correct", "Limited"}
+        assert a in {"Required", "Correct", "Limited", "Deferred"}
+        classes[code.strip()] = (a, b)
     assert len(rows) == len(classes) == len(codes) == 24
     assert set(classes) == codes
-    for code in ("DATA_RIGHTS_AND_RETENTION", "SOURCE_AUTHENTICITY", "INDEPENDENT_ACCEPTANCE"):
-        assert classes[code] == "Required"
+    for code in ("DATA_RIGHTS_AND_RETENTION", "SOURCE_AUTHENTICITY"):
+        assert classes[code] == ("Required", "Required")
+    for code in ("INDEPENDENT_ACCEPTANCE", "INDEPENDENT_INTRADAY_COMPARISON"):
+        assert classes[code] == ("Deferred", "Required")
+    assert classes["NATIVE_FIVE_CONFLICT"] == ("Correct", "Correct")
