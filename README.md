@@ -914,6 +914,12 @@ unverified sources contribute zero to `independent_minutes_compared`.
 Readiness remains BLOCKED with exit 2. Omitting both options leaves the
 comparison NOT_CHECKED. The command never downloads reference data.
 
+## M2.4.27 independent source assessment
+
+The [source assessment](docs/intraday-sources.md) compares free and paid
+routes, exchange trade records and the evidence required before acquisition.
+No independent dataset has been approved or imported.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
