@@ -57,7 +57,7 @@ def _shift(row, sid, shift, jump):
     )
 
 
-def _prefixes(plan):
+def _prefixes(plan, *, shocks=True):
     data = generate_session(plan.seed)
     base = data.sessions[-1]
     rows = [c for c in data.candles if c.context.session_id == base.session_id]
@@ -80,7 +80,8 @@ def _prefixes(plan):
                 sid,
                 shift,
                 shock
-                if c.instrument_id == "syn:ALPHA"
+                if shocks
+                and c.instrument_id == "syn:ALPHA"
                 and timedelta(minutes=11) <= c.start_at - base.open_at < timedelta(minutes=20)
                 else 0,
             )
@@ -181,19 +182,27 @@ def _day(folder, data, plan):
     )
 
 
-@exact
-def run(root: Path, plan: Plan):
-    plan = Plan.model_validate(plan)
+def _new_root(root: Path):
     if root.drive.startswith("\\\\") or any(
         p.name.casefold() == "indiatradingagent" or p.is_symlink() or p.is_junction()
         for p in (root, *root.parents)
     ):
         raise ValueError("Use a fresh local directory outside private storage")
     root.mkdir(parents=True, exist_ok=False)
+
+
+def run(root: Path, plan: Plan):
+    plan = Plan.model_validate(plan)
+    return _execute(root, plan, _prefixes(plan))
+
+
+@exact
+def _execute(root, plan, datasets, *, world_digest=None):
+    _new_root(root)
     raw = canonical(plan.model_dump(mode="json"))
     (root / "plan.json").write_bytes(raw)
     days = []
-    for data in _prefixes(plan):
+    for data in datasets:
         day = data.sessions[-1].trade_date.isoformat()
         if days and day <= days[-1]["day"]:
             raise ValueError("Non-increasing session date")
@@ -209,14 +218,16 @@ def run(root: Path, plan: Plan):
         sessions=days,
         totals=totals,
     )
+    if world_digest is not None:
+        summary["world_sha256"] = world_digest
     pending = root / "summary.tmp"
     pending.write_bytes(canonical(summary))
     pending.replace(root / "summary.json")
     return summary
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def _arguments(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--sessions", type=int, default=3)
@@ -224,7 +235,11 @@ def main():
     parser.add_argument("--fees", choices=("A", "B"), default="A")
     args = vars(parser.parse_args())
     root = args.pop("root")
-    result = run(root, Plan(**args))
+    return root, Plan(**args)
+
+
+def main():
+    result = run(*_arguments(__doc__))
     print(
         canonical(
             dict(mode=result["mode"], sessions=len(result["sessions"]), totals=result["totals"])

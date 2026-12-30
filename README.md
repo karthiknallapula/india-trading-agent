@@ -2758,3 +2758,37 @@ manifests and export hashes and appears only after every day closes flat and
 reconciles. An incomplete directory is diagnostic only. Compare canonical exports
 across reruns. SQLite files contain instance-specific identifiers.
 Historical acceptance, holdout evaluation and trading remain outside this run.
+
+## SYN-2 paired synthetic controls (M1)
+
+Run all three worlds together from a clean checkout using the same setup as SYN-1.
+
+```sh
+uv run --locked --offline python -m trading.simulation.worlds --root runs/syn2 --commit "$(git rev-parse HEAD)" --sessions 3 --seed 42 --fees A
+```
+
+These are deterministic controls for the paired RSI fixture. Each world uses
+the same seeded volume template, small common price gaps and volume noise.
+Both positions hold four units. During minutes 11–19 the generator subtracts
+the indicated edge from ALPHA (short) and adds it to BETA (long). Each tick
+is 0.05. The common price change cancels across the two legs.
+
+| World | Edge per leg | Daily gross | Required daily outcome |
+| --- | ---: | ---: | --- |
+| W0 | 0 ticks | 0 | Loss after fees |
+| W1 | 80 ticks | 32 | Gain after fees |
+| W2 | 20 ticks | 8 | Loss after fees |
+
+SYN-2 declares fictional weekends closed. It perturbs minute 8 volume by
+approximately ±12 basis points of each instrument's daily volume, rounded
+to whole shares. After the scheduled exits, minute 21 touches the upper
+band and minute 22 has zero volume. An after-close observation is recorded
+separately for each instrument and excluded from the regular feed.
+
+Before replay, W0.json, W1.json and W2.json freeze the recipe, plan, source
+references, daily candle hashes and stress observations. Each world reuses
+SYN-1 daily accounting and records its world digest in its summary. Only
+`controls.json` indicates that all three controls passed. A completed replay
+alone does not certify the expected outcome. The price changes are planted
+to test cost accounting. No strategy selection, holdout or trading decision
+is made.
