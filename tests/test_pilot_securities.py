@@ -6,7 +6,7 @@ import hashlib
 import io
 import sys
 import zipfile
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -88,7 +88,7 @@ def evidence(tmp_path, monkeypatch):
     ],
 )
 def test_bands(close, tick):
-    assert nse._band(Decimal(close)) == tick
+    assert nse.resolve(date(2026, 12, 14), date(2026, 11, 30)).tick(Decimal(close)) == tick
 
 
 @pytest.mark.parametrize(
@@ -163,3 +163,45 @@ def test_changed_pin(evidence, missing, monkeypatch, capsys):
         cli.main()
     output = capsys.readouterr()
     assert not output.out and str(directory) not in output.err
+
+
+@pytest.mark.parametrize(
+    "session,prior,ref,prices",
+    [
+        ("2024-06-10", "2024-05-31", "62174", (1, 5, 5, 5)),
+        ("2025-01-02", "2024-12-31", "62174", (1, 5, 5, 5)),
+        ("2025-04-11", "2025-03-28", "62174", (1, 5, 5, 5)),
+        ("2025-04-15", "2025-03-28", "67133", (1, 5, 10, 500)),
+        ("2026-12-18", "2026-11-30", "67133", (1, 5, 10, 500)),
+    ],
+)
+def test_rule_transitions(session, prior, ref, prices):
+    rule = nse.resolve(date.fromisoformat(session), date.fromisoformat(prior))
+    assert rule.circular == f"NSE/CMTR/{ref}"
+    assert tuple(rule.tick(Decimal(p)) for p in ("249.99", "250", "1000.01", "20000.01")) == prices
+
+
+@pytest.mark.parametrize(
+    "session,prior",
+    [
+        ("2024-06-07", "2024-05-31"),
+        ("2024-06-10", "2024-05-30"),
+        ("2025-04-11", "2025-03-31"),
+        ("2025-04-15", "2025-03-31"),
+        ("2026-12-14", "2026-12-01"),
+        ("2026-12-14", "2026-10-30"),
+        ("2026-12-19", "2026-11-30"),
+        ("2027-01-04", "2026-12-31"),
+    ],
+)
+def test_unsupported_reference_dates(session, prior):
+    with pytest.raises(ValueError):
+        nse.resolve(date.fromisoformat(session), date.fromisoformat(prior))
+
+
+@pytest.mark.parametrize(
+    "bad", [Decimal("NaN"), Decimal("Infinity"), Decimal("-1"), Decimal("0"), 1.0, None]
+)
+def test_invalid_close(bad):
+    with pytest.raises(ValueError):
+        nse.resolve(date(2026, 12, 14), date(2026, 11, 30)).tick(bad)

@@ -920,6 +920,31 @@ The [source assessment](docs/intraday-sources.md) compares free and paid
 routes, exchange trade records and the evidence required before acquisition.
 No independent dataset has been approved or imported.
 
+## M2.4.28 historical NSE equity tick rules
+
+The offline security review now selects a rule by session date and checks
+the expected tick in paise against the dated exchange file. See
+[CMTR/62174](https://nsearchives.nseindia.com/content/circulars/CMTR62174.pdf)
+and [CMTR/67133](https://nsearchives.nseindia.com/content/circulars/CMTR67133.pdf).
+
+| First session | Initial reference close | Tick in paise for an ordinary existing EQ stock |
+|---|---|---|
+| 10 June 2024 | 31 May 2024 | 1 below ₹250, otherwise 5 |
+| 15 April 2025 | 28 March 2025 | 1 below ₹250, then 5 through ₹1,000, 10 through ₹5,000, 50 through ₹10,000, 100 through ₹20,000 and 500 above |
+
+Use the previous trading month's final close throughout the month. The April
+change takes effect mid-month. Intraday price movements never select a new
+band. The resolver checks the previous month and both transition close dates.
+Callers must establish the trading calendar and the actual final trading day
+for other months. This code does not cover new listings, ETFs or special
+adjustments. The pilot command remains restricted to its pinned evidence.
+
+Dates outside 10 June 2024 through 18 December 2026 fail closed. The upper
+limit is the last pilot session cross-checked with dated exchange files.
+Review intervening notices and update tests before extending it. This rule
+window does not imply historical data coverage, availability before open,
+verified raw candle prices or trading approval.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

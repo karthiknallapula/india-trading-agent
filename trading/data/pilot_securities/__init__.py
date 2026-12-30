@@ -6,11 +6,12 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from ..analytics_reader import __main__ as reader
 from ..connectivity.scope import DAYS
+from .rules import resolve
 
 REVIEWED_AT = datetime(2026, 12, 30, 6, 7, 28, tzinfo=UTC)
 MONTH_END = "BhavCopy_NSE_CM_0_0_0_20261130_F_0000.csv.zip"
@@ -71,19 +72,7 @@ def _stocks(raw):
     return found
 
 
-def _band(price):
-    # CMTR/73927 section 3.3, EQ stocks excluding ETFs.
-    if not price.is_finite() or price <= 0:
-        raise ValueError("Invalid close")
-    if price < 250:
-        return 1
-    for upper, tick in ((1000, 5), (5000, 10), (10000, 50), (20000, 100)):
-        if price <= upper:
-            return tick
-    return 500
-
-
-def _check(stock, prior):
+def _check(stock, prior, day):
     if (prior["TradDt"], prior["BizDt"], prior["Sgmt"], prior["Src"], prior["FinInstrmTp"]) != (
         "2026-11-30",
         "2026-11-30",
@@ -99,7 +88,8 @@ def _check(stock, prior):
         or stock["DelFlg"] != "N"
     ):
         raise ValueError("Unexpected security")
-    tick = _band(Decimal(prior["ClsPric"]))
+    rule = resolve(day, date.fromisoformat(prior["TradDt"]))
+    tick = rule.tick(Decimal(prior["ClsPric"]))
     if stock["BidIntrvl"] != str(tick) or stock["TickSz"] != "":
         raise ValueError("Inconsistent tick")
     if (
@@ -124,7 +114,7 @@ def review(directory):
     dates = {}
     for day in DAYS:
         stocks = _stocks(gzip.decompress(files[f"NSE_CM_security_{day:%d%m%Y}.csv.gz"]))
-        dates[day.isoformat()] = {s: _check(stocks[s], prior[s]) for s in reader.SAMPLE}
+        dates[day.isoformat()] = {s: _check(stocks[s], prior[s], day) for s in reader.SAMPLE}
     return dict(
         schema_version=1,
         scope="NSE-CM-EQ",
