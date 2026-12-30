@@ -995,6 +995,56 @@ Neither outcome releases a dataset to M3, strategy evaluation or trading.
 Exercise synthetic examples with
 `uv run --locked pytest -q tests/test_pilot_decision.py tests/test_acceptance_standard.py`.
 
+## M2.5.6C private evidence and approval verification
+
+The [offline adapter](trading/data/pilot_alignment/approvals.py) verifies
+Ed25519 receipts, rechecks private proof files and reproduces readiness
+from the original local archive. No keys, identities or trusted assessments
+are enrolled by default. The adapter never generates or stores private keys.
+
+**Trust boundary.** A trusted operator supplies the current authenticated
+Trust digest, evaluation time and actual clean build revision separately.
+Never take these from the assessment submitter. The operator must verify
+rights and retention for every input before processing, validate the owner
+and reviewer keys, independence, upstream construction, evidence contents,
+freeze timing and actual signing times outside the program. Record only
+verified check names and proof digests in Trust. A matching file hash alone
+cannot establish these facts. Refresh the pin on every revocation or change.
+Offline verification cannot detect a withheld update to a still-valid snapshot.
+Without a current authenticated pin, leave the decision blocked.
+
+1. Use authorized private storage outside Git and synchronized directories.
+   `approvals.retain(bytes)` stores content by SHA-256 under
+   `%LOCALAPPDATA%/IndiaTradingAgent/private-approvals` with suffix
+   `.ita-proof`. Files are local plaintext. Restrict OS access and follow
+   applicable deletion deadlines. For every structured object use
+   `canonical_json(model.model_dump(mode="json"))` including defaults.
+2. Before the run, retain `inventory(report_name, **references)` as Plan.inputs.
+   Supply explicit snapshot and applicable native and reference pins to
+   the same API used by the alignment review. Automatic selection is disabled.
+   Plan.history points to the existing private history capture. Retain the
+   definitions, exclusions, evidence details, original source inventory,
+   rights documents, transformation records, upstream evidence, check proofs,
+   affected keys, group evidence, isolation proofs and rounded definitions
+   under their respective digests. Retain the Evidence index and Record.
+3. External signers sign the exact bytes of `Statement.message()`. Use raw
+   Ed25519 public keys and signatures in lowercase hex. The owner signs
+   policy, freeze and owner roles over the policy, plan and record digests
+   respectively. For B a separate reviewer first signs the record under the
+   reviewer role. The owner's final statement countersigns the digest of
+   that complete Signed reviewer object. All other countersigns are null.
+   Retain each Signed object and bind its digest to the role in Trust.
+4. The authenticated Trust snapshot names one assessment digest, public
+   identities and key validity intervals, verified check mapping, receipt
+   digests, issuance and expiry times, and revoked digests or raw public keys.
+   Retain it privately and authenticate its pin independently. Run
+   `approvals.assess(record_pin, report_name, trust_pin=current_pin,
+   revision=clean_commit, now=utc_now, **references)`. The result is limited
+   to the scope described above. No private paths or signatures are returned.
+
+Run `uv run --locked pytest -q tests/test_pilot_approvals.py` for examples
+with disposable test keys and synthetic data only.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

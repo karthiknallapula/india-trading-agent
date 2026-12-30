@@ -55,3 +55,6 @@ session_quantities.json
 
 intraday_reference.json
 *.ita-minutes
+
+# Private pilot evidence and approval records
+*.ita-proof

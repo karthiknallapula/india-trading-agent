@@ -15,6 +15,7 @@ dependencies = [
   "pyarrow>=18,<25",
   "duckdb>=1.1,<2",
   "tzdata>=2025.1",
+  "cryptography>=46",
 ]
 
 [dependency-groups]
