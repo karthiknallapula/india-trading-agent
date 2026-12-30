@@ -10,7 +10,7 @@ from typing import Literal
 from trading.domain.common import Identifier, Model, Sha256, UtcTimestamp
 from trading.domain.manifest import SourceRecord
 
-from .. import pilot_calendar, pilot_references, pilot_review
+from .. import pilot_calendar, pilot_references, pilot_review, pilot_securities
 from ..analytics_reader import __main__ as reader
 from ..connectivity import archive
 from ..connectivity.scope import DAYS
@@ -74,6 +74,7 @@ def review(
     directory=None,
     sha256=None,
     basis_sha256=None,
+    nse_summary=None,
 ):
     if (directory is None) != (sha256 is None) or (basis_sha256 is not None and directory is None):
         raise ValueError("Incomplete reference selection")
@@ -100,6 +101,11 @@ def review(
         if basis_sha256 is not None:
             basis = _basis(directory, basis_sha256, history, refs, received, reviewed_at)
 
+    nse = (
+        pilot_securities.cross_check(nse_summary, reviewed_at, covered)
+        if nse_summary is not None
+        else None
+    )
     fields = Counter()
     failures = []
     checked = minutes = 0
@@ -129,6 +135,7 @@ def review(
         retrospective_only=True,
         source_authenticity="NOT_CHECKED",
         calendar=pilot_calendar.compare(daily, reviewed_at, session_gaps),
+        nse_securities=nse,
         instrument_days=len(daily),
         regular_minutes=prior["history"]["valid_minutes"],
         excluded_minutes=excluded,

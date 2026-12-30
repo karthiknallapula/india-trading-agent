@@ -649,6 +649,39 @@ cannot use the retrospective review. A matching schedule alone leaves
 SESSION_UNVERIFIED in place. Keep later rows excluded and never impute a
 missing 15:39 candle or infer its cause from timing alone.
 
+### M2.4.20 dated NSE security review
+
+The offline checker uses the exact five December 14–18 NSE-listed CM MII
+security files, the November 30 final CM bhavcopy and two circular archives.
+Keep these in a private directory outside Git. The PINS mapping lists exact
+filenames and SHA-256 digests. The [NSE reports](https://www.nseindia.in/all-reports)
+archives are under https://nsearchives.nseindia.in/content/cm/.
+The two circulars are checked by digest. Their interpretation is manual.
+
+- [CMTR/73927](https://nsearchives.nseindia.in/content/circulars/CMTR73927.zip)
+  Part D, Annexure 10 identifies BidIntrvl as tick size and TickSz as filler.
+  Section 3.3 sets the next month's EQ price bands. The checker requires the
+  bid interval in paise to agree with the band derived from the November
+  closing price. It also matches symbol, ISIN, EQ series, exchange identifier,
+  lot, deletion flag and normal market status. Code 6 denotes pre-open price
+  discovery in Annexure 1. It cannot establish uninterrupted trading.
+- [CMTR/73845](https://nsearchives.nseindia.in/content/circulars/CMTR73845.zip)
+  Annexure A assigns field 24 to closing auction eligibility. This flag
+  cannot identify individual auction trades or explain missing candles.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_securities $privateDir
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --nse-summary $summaryPath
+```
+
+The first command emits a retrospective JSON review without closing prices.
+The second accepts the exact reviewed JSON bytes (UTF-8, LF) and checks
+any covered reference ticks against the observations. A changed summary,
+a cutoff before the review, or a conflicting tick blocks the command.
+The dated observations do not assert exact revision times, original
+publication times or unadjusted Upstox prices. Existing evidence gaps remain
+until the separate reference and basis checks succeed.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

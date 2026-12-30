@@ -192,3 +192,24 @@ def test_invalid_basis(change, basis, tmp_path):
         alignment._basis(
             tmp_path, "d" * 64 if change == "pin" else digest, history, refs, LATER, REVIEWED_AT
         )
+
+
+def test_nse_summary_does_not_supply_raw_basis(local, tmp_path, monkeypatch):
+    nse = alignment.pilot_securities
+    rows = {symbol: dict(tick_inr="0.05", cas_eligible=True) for symbol in reader.SAMPLE}
+    raw = json.dumps(
+        dict(
+            source_sha256=nse.PINS,
+            instrument_days=25,
+            dates={str(day): rows for day in DAYS},
+            available_by_open="UNVERIFIED",
+        )
+    ).encode()
+    path = tmp_path / "summary"
+    path.write_bytes(raw)
+    monkeypatch.setattr(nse, "SUMMARY_PIN", hashlib.sha256(raw).hexdigest())
+    result = alignment.review(local[0], nse.REVIEWED_AT, nse_summary=path)
+    assert result["nse_securities"]["observed_days"] == 25
+    assert result["nse_securities"]["reference_ticks_compared"] == 0
+    assert result["status"] == "BLOCKED" and result["checked_prices"] == 0
+    assert result["evidence_gaps"]["BASIS_MISSING"] == 25
