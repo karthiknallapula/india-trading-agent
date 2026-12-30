@@ -1,4 +1,4 @@
-"""Keep the proposal aligned with the diagnostic without changing its behavior."""
+"""Keep the frozen standard aligned with the diagnostic without changing its behavior."""
 
 import ast
 import inspect
@@ -37,3 +37,9 @@ def test_every_pilot_blocker_has_one_class_and_source():
     for code in ("INDEPENDENT_ACCEPTANCE", "INDEPENDENT_INTRADAY_COMPARISON"):
         assert classes[code] == ("Deferred", "Required")
     assert classes["NATIVE_FIVE_CONFLICT"] == ("Correct", "Correct")
+    from hashlib import sha256
+
+    from trading.data.pilot_alignment import decision
+
+    assert sha256(doc.read_bytes()).hexdigest() == decision.POLICY
+    assert classes == decision.RULES

@@ -947,9 +947,53 @@ verified raw candle prices or trading approval.
 
 ## M2.5.6A historical data acceptance standard
 
-The [unsigned proposal](docs/historical-acceptance.md) maps all fixed-pilot
+The [approved v1.1 standard](docs/historical-acceptance.md) maps all fixed-pilot
 readiness codes to separate single-source engineering and independent
 validation requirements. No data approval or change to the diagnostic is implied.
+
+The owner accepted the policy on 30 December 2026. The proposal header in
+the frozen file reflects its state at submission. Keep those bytes unchanged
+for digest verification. The approval applies only to that exact policy.
+
+## M2.5.6B offline pilot decision
+
+[Decision procedure](trading/data/pilot_alignment/decision.py) provides a
+Python API for the fixed December pilot. The existing readiness command
+continues to return BLOCKED. Keep private records outside the checkout.
+
+1. Before comparison, prepare a `Plan` with the pinned policy and roster,
+   authorized inputs, history, definitions, exclusions, code revision, purpose
+   and UTC cutoff. Retain a timestamped freeze receipt for `pin_of(plan)`.
+   Choose A / ENGINEERING without an intraday candidate or B / RETROSPECTIVE
+   with a named, authorized independent reviewer.
+2. Reproduce `pilot_alignment.review(..., readiness=True)` using those inputs
+   and cutoff. Hash the complete return value with `decision.digest(report)`.
+   Group findings by cause, include each code once, and keep the affected
+   keys and proof for each group. EXCLUDE requires isolation and prohibited
+   uses. Preserve the exact numerator and denominator in publisher units
+   for any rounded daily summary. HALF_UP and HALF_EVEN are supported.
+   Other tie rules require separate review.
+3. Assemble one `Evidence` index with the plan and report digests, original
+   records, transformations, rights, details, ordered group and rounded row
+   digests, and proof digests for each verified check. Identify the upstream
+   bar construction independently of vendor names. Bind `pin_of(index)` in
+   the `Record`. Use `pin_of(record)` for reviewer and owner receipts.
+4. Call `decision.decide(record, report, now, verifier)`. Supply an aware UTC
+   evaluation time. The trusted verifier must independently check current
+   input and code pins, access, retention, revocation, supporting files,
+   definitions, exclusions and the truth of every indexed claim. Its receipt
+   method authenticates the policy owner, prior freeze, reviewer reproduction
+   for B and owner confirmation using the indicated role, digest and time.
+   Never use a record's own assertions as the verifier. This package supplies
+   no production identity provider or signing keys. Missing verification,
+   stale evidence or any exception leaves the result BLOCKED.
+
+A can return SINGLE_SOURCE_REVIEWED with the dataset still BLOCKED. B can
+return ACCEPTED_WITH_LIMITATIONS only for the specified comparisons. Retain
+the exact signed record with its limitations alongside the assessment digest.
+Neither outcome releases a dataset to M3, strategy evaluation or trading.
+Exercise synthetic examples with
+`uv run --locked pytest -q tests/test_pilot_decision.py tests/test_acceptance_standard.py`.
 
 ## M2.5.5 historical quality reports
 
