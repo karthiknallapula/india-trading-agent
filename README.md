@@ -798,6 +798,40 @@ If the gap is entirely outside regular trading, regular ratios do not change.
 No bars, VWAP, signals or fills are modified. Overall alignment may still
 return exit 2 with a completed daily review. Raw basis remains unverified.
 
+## M2.4.24 session volume evidence
+
+The volume review now includes `daily_comparison.volume_review.session_review`.
+An offline run with just the existing volume reference ranks the three largest
+positive residuals by shares (ties by symbol then day). It checks the two
+RELIANCE totals in the [Upstox developer example](https://community.upstox.com/t/19649/2)
+once available at the review cutoff. Agreement corroborates the arithmetic only.
+A different provider revision may give different totals.
+
+If reviewed quantities become available, use a separate private directory
+outside the checkout and a previously recorded SHA-256 of the exact JSON bytes.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment $reportName --volume-reference $volumePath --session-evidence $file --session-sha256 $pin
+```
+
+The JSON object requires `scope` = `NSE-CM-EQ-F1`, `unit` = `SHARES`, UTC
+`as_of`, `volume_sha256` for the pinned M2.4.23 bundle, `sources` and `records`.
+Each permitted PUBLIC_REFERENCE SourceRecord requires source_id, source_sha256,
+source_url (HTTPS), retrieved_at, kind, rights_status and terms_reference.
+Store each original beside the JSON under its lowercase digest. A reviewer
+must verify the source, rights, phase definitions and transcription manually.
+Use one record per covered symbol and ISO day with symbol, isin, day, source_id
+and nonnegative integer pre_open, continuous, closing_auction and post_close.
+Require disjoint quantities for the same EQ series summing to the NSE daily
+total. Omit unknown days. Never fill unknown quantities with zero.
+
+The test models regular volume as continuous alone or continuous plus pre-open,
+and later volume as the closing auction. A conflict blocks this model. Incomplete
+later coverage stays PARTIAL when compatible. ZERO_PRE_OPEN means both regular
+models coincide. Even an exact fit stays REVIEW with attribution unverified.
+Missing evidence is counted separately. No candle is changed and the full
+alignment output still contains private quantities.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

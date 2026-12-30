@@ -114,8 +114,20 @@ def _compare_day(rows, later, ref):
     return outcomes
 
 
-def compare(path, reviewed_at, daily, decoded, *, volume_reference=None):
-    from . import volume
+def compare(
+    path,
+    reviewed_at,
+    daily,
+    decoded,
+    *,
+    volume_reference=None,
+    session_evidence=None,
+    session_sha256=None,
+):
+    from . import sessions, volume
+
+    if volume_reference is None and (session_evidence is not None or session_sha256 is not None):
+        raise ValueError("Volume reference required")
 
     if reviewed_at < REVIEWED_AT:
         raise ValueError("Daily evidence unavailable at cutoff")
@@ -157,6 +169,13 @@ def compare(path, reviewed_at, daily, decoded, *, volume_reference=None):
         if issues:
             conflicts.append(dict(symbol=symbol, day=day.isoformat(), fields=issues))
     details = volume.analyze(daily, later, extended) if extended else None
+    if details is not None:
+        assessment = sessions.reconcile(
+            details["sessions"], dates, reviewed_at, session_evidence, session_sha256
+        )
+        details["session_review"] = assessment
+        if assessment["status"] == "BLOCKED":
+            details["status"] = "BLOCKED"
     blocked = conflicts or (details and details["status"] == "BLOCKED")
     return dict(
         **({"volume_review": details} if details else {}),

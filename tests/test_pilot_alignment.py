@@ -279,3 +279,5 @@ def test_volume_integration(local, tmp_path, monkeypatch):
     assert review["turnover_tests"] == {"both_possible": 25}
     assert sum(review["sensitivity"].values()) == 1800
     assert sum(s["later_minutes"] for s in review["sessions"]) == 245
+    assert review["session_review"]["provider_example"] == "NOT_AVAILABLE_AT_CUTOFF"
+    assert review["session_review"]["outcomes"] == {"MISSING": 25}
