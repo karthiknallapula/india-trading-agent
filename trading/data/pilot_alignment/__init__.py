@@ -99,6 +99,7 @@ def review(
     session_evidence=None,
     session_sha256=None,
     readiness=False,
+    include_details=False,
     native=None,
     intraday=None,
     intraday_sha256=None,
@@ -219,4 +220,5 @@ def review(
         if native is not None
         else None
     )
-    return summarize(result, prior, cross, reviewed_at, candidate=candidate)
+    summary = summarize(result, prior, cross, reviewed_at, candidate=candidate)
+    return (summary, result) if include_details else summary

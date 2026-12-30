@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import Field
 
-from trading.domain.common import Identifier, Model, Sha256, UtcTimestamp
+from trading.domain.common import Identifier, Model, NonEmpty, Sha256, UtcTimestamp
 from trading.domain.encoding import canonical_json
 
 from .. import private_store
@@ -55,6 +55,26 @@ def inventory(report_name: str, **references) -> Inputs:
         if references.get(name) is not None:
             references[name] = _file_pin(Path(references[name]))
     return Inputs(baseline=_file_pin(baseline), **references)
+
+
+class InputRights(Model):
+    input_pin: Sha256
+    provider: NonEmpty
+    terms_digest: Sha256
+    entitlement: NonEmpty
+    retrieved_at: UtcTimestamp
+    permitted_processing: Literal["PRIVATE_ENGINEERING", "PRIVATE_AND_INDEPENDENT"]
+    storage: Literal["PRIVATE_LOCAL"]
+    retain_until: UtcTimestamp
+    delete_by: UtcTimestamp
+
+
+class RightsRecord(Model):
+    entries: Annotated[tuple[InputRights, ...], Field(min_length=1)]
+
+
+def input_pins(inputs: Inputs, history: str):
+    return {history, *(v for v in inputs.model_dump().values() if isinstance(v, str))}
 
 
 class Principal(Model):
@@ -116,16 +136,13 @@ class _Local:
     def __init__(self, trust_pin, revision, record, now):
         trust = _read(trust_pin, Trust)
         _check(trust.issued_at <= now < trust.expires_at)
-        _check(trust.assessment == d.pin_of(record) and record.plan.revision == revision)
-        roles = {"policy", "freeze", "owner"}
-        if record.plan.scope == "B":
-            roles.add("reviewer")
-            _check(trust.reviewer is not None and trust.reviewer.identity == record.plan.reviewer)
-            _check(trust.reviewer.identity != trust.owner.identity)
-            _check(trust.reviewer.public_key != trust.owner.public_key)
-        else:
-            _check(trust.reviewer is None)
-        _check(trust.receipts.keys() == roles)
+        _check(trust.assessment == d.pin_of(record))
+        with d.gate("REVISION"):
+            _check(
+                record.plan.revision == revision and record.plan.code_digest == d.source_digest()
+            )
+        with d.gate("ROLES"):
+            self._roles(record, trust)
         self.trust = trust
         self.revoked = set(trust.revoked)
         self._current(
@@ -138,8 +155,21 @@ class _Local:
             record.plan.history,
         )
 
+    @staticmethod
+    def _roles(record, trust):
+        roles = {"policy", "freeze", "owner"}
+        if record.plan.scope == "B":
+            roles.add("reviewer")
+            _check(trust.reviewer is not None and trust.reviewer.identity == record.plan.reviewer)
+            _check(trust.reviewer.identity != trust.owner.identity)
+            _check(trust.reviewer.public_key != trust.owner.public_key)
+        else:
+            _check(trust.reviewer is None)
+        _check(trust.receipts.keys() == roles)
+
     def _current(self, *pins):
-        _check(self.revoked.isdisjoint(pins))
+        if not self.revoked.isdisjoint(pins):
+            raise d.Blocked("REVOKED")
 
     def receipt(self, role, pin, now):
         trust = self.trust
@@ -159,12 +189,32 @@ class _Local:
         key.verify(bytes.fromhex(signed.signature), statement.message())
         return receipt
 
+    def _rights(self, plan, index, now):
+        _check(index.rights == index.checks["DATA_RIGHTS_AND_RETENTION"])
+        self._current(index.rights, plan.inputs)
+        inputs = _read(plan.inputs, Inputs)
+        expected = input_pins(inputs, plan.history)
+        self._current(*expected)
+        rights = _read(index.rights, RightsRecord)
+        _check(len(rights.entries) == len(expected))
+        _check({row.input_pin for row in rights.entries} == expected)
+        for row in rights.entries:
+            _check(row.retrieved_at <= plan.cutoff <= now < row.retain_until <= row.delete_by)
+            if plan.scope == "B":
+                _check(row.permitted_processing == "PRIVATE_AND_INDEPENDENT")
+            self._current(row.terms_digest)
+            _check(private_store.read(row.terms_digest, *STORE))
+
     def evidence(self, record, now):
         _check(self.trust.assessment == d.pin_of(record))
         index = _read(record.index, d.Evidence)
-        _check(now < index.valid_until and index.checks == self.trust.verified_checks)
+        _check(now < index.valid_until)
         _check(index.plan == d.pin_of(record.plan) and index.diagnostic == record.diagnostic)
-        _check({"DATA_RIGHTS_AND_RETENTION", "SOURCE_AUTHENTICITY"} <= index.checks.keys())
+        with d.gate("CHECKS"):
+            _check(index.checks == self.trust.verified_checks)
+            _check({"DATA_RIGHTS_AND_RETENTION", "SOURCE_AUTHENTICITY"} <= index.checks.keys())
+        with d.gate("RIGHTS"):
+            self._rights(record.plan, index, now)
         p = record.plan
         pins = {
             p.inputs,
@@ -198,24 +248,48 @@ def assess(
 ) -> d.Decision:
     """Reproduce the pinned pilot locally and verify approvals. Never accept supplied results."""
     try:
-        record = _read(record_pin, d.Record)
-        verifier = _Local(trust_pin, revision, record, now)
-        p = record.plan
-        # Authenticate authorizations and check retention before reading the archive.
-        policy = verifier.receipt("policy", p.policy, now)
-        freeze = verifier.receipt("freeze", d.pin_of(p), now)
-        _check(policy.at <= freeze.at == p.frozen_at < p.cutoff <= now)
-        if p.scope == "B":
-            verifier.receipt("reviewer", record_pin, now)
-        verifier.receipt("owner", record_pin, now)
-        verifier.evidence(record, now)
-        inputs = _read(p.inputs, Inputs)
-        verifier._current(*(v for v in inputs.model_dump().values() if isinstance(v, str)))
-        _check(inputs == inventory(report_name, **references))
-        _check((p.scope == "B") == (inputs.intraday_sha256 is not None))
-        report = review(report_name, p.cutoff, history=p.history, readiness=True, **references)
-        _check(inputs == inventory(report_name, **references))
+        with d.gate("RECORD"):
+            record = _read(record_pin, d.Record)
+            p = record.plan
+            _check(p.policy == d.POLICY and p.roster == d.ROSTER)
+        with d.gate("CHRONOLOGY"):
+            _check(now.utcoffset() is not None and p.frozen_at < p.cutoff <= now)
+        with d.gate("TRUST"):
+            verifier = _Local(trust_pin, revision, record, now)
+
+        # Check the signed chain and permissions before opening the history archive.
+        def receipt(role, target):
+            with d.gate(d.RECEIPTS[role]):
+                return verifier.receipt(role, target, now)
+
+        policy = receipt("policy", p.policy)
+        freeze = receipt("freeze", d.pin_of(p))
+        reviewer = receipt("reviewer", record_pin) if p.scope == "B" else None
+        owner = receipt("owner", record_pin)
+        with d.gate("CHRONOLOGY"):
+            _check(policy.at <= freeze.at == p.frozen_at)
+            _check(p.cutoff <= (reviewer.at if reviewer else owner.at) <= owner.at)
+        with d.gate("EVIDENCE"):
+            index = verifier.evidence(record, now)
+        with d.gate("INPUTS"):
+            inputs = _read(p.inputs, Inputs)
+            _check(inputs == inventory(report_name, **references))
+            _check((p.scope == "B") == (inputs.intraday_sha256 is not None))
+        with d.gate("REPRODUCTION"):
+            report, details = review(
+                report_name,
+                p.cutoff,
+                history=p.history,
+                readiness=True,
+                include_details=True,
+                **references,
+            )
+        with d.gate("DETAILS"):
+            _check(index.details == d.digest(details))
+        with d.gate("INPUTS"):
+            _check(inputs == inventory(report_name, **references))
         return d.decide(record, report, now, verifier)
+    except d.Blocked as exc:
+        return d.Decision(status="BLOCKED", reason=exc.reason)
     except Exception:
-        # Paths, signatures and provider details must never enter diagnostics.
-        return d.Decision(status="BLOCKED")
+        return d.Decision(status="BLOCKED", reason="INTERNAL")

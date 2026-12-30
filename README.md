@@ -1047,7 +1047,8 @@ with disposable test keys and synthetic data only.
 
 ## M2.5.6D synthetic approval rehearsal
 
-Run the same rehearsal as CI from a checkout with locked development
+CI runs the rehearsal assertions as part of the full test suite. To also
+print the aggregate JSON locally, use a checkout with locked development
 dependencies already installed.
 
 ```shell
@@ -1072,6 +1073,51 @@ it against a test trust snapshot. Only aggregate results are printed.
 Both scopes must keep dataset acceptance, M3 release and trading blocked.
 A passing rehearsal validates the software path only. It grants no rights,
 enrolls no identities and creates no reusable approval.
+
+## M2.5.6E assessment checks and failure reasons
+
+Use a fresh plan and evidence index. Prior plans lack mandatory fields.
+The approved v1.1 file and readiness report format remain unchanged.
+For Scope A, treat DAILY_COMPARISON_CONFLICT and SESSION_QUANTITY_CONFLICT
+as contradictions affecting integrity. Correct and rerun. Missing optional
+evidence can still be deferred. Isolated later windows retain their existing
+exclusion rules. This conservative implementation does not grant new uses.
+
+* At freeze, set Plan.code_digest to `decision.source_digest()`. The digest
+  covers relative paths and SHA-256 hashes of Python sources under the
+  installed trading package, using LF line endings. It is checked before
+  archive replay and again at decision time. Retain the clean Git revision,
+  dependency lock and runtime evidence separately. This does not authenticate
+  the host, loaded bytecode or external dependencies.
+* Before acquiring or retaining inputs, verify permissions externally.
+  Keep one canonical `approvals.RightsRecord` with one InputRights row per
+  distinct digest from `approvals.input_pins(inputs, history)`. Include
+  provider, a retained terms document digest, entitlement, retrieval time,
+  permitted processing, PRIVATE_LOCAL storage, retention end and deletion
+  deadline. PRIVATE_ENGINEERING covers A only. PRIVATE_AND_INDEPENDENT is
+  required for B. Both deadlines must still be in the future. Retrieval must
+  be by the cutoff and retention must end by the deletion deadline.
+  Use this same record digest for Evidence.rights and the verified
+  DATA_RIGHTS_AND_RETENTION check. The verifier checks coverage and dates.
+  The operator verifies the truth of the claims and performs timely deletion.
+* Run `pilot_alignment.review(..., readiness=True, include_details=True)`
+  to obtain the summary and detailed alignment report from the same pass.
+  Retain canonical bytes for the latter under Evidence.details. The adapter
+  checks both digests on reproduction. Keep details private.
+* Verification is current as of the trusted evaluation time. On key rotation
+  obtain a fresh policy receipt for the approved digest and freeze a fresh
+  plan with the current key. Never backdate validity or rewrite old evidence.
+* A BLOCKED decision returns the first failed stage in `reason`. Examples
+  include REVISION, RIGHTS, REVOKED, RECEIPT_OWNER, DETAILS, NATIVE_FIVE
+  and DISPOSITIONS. INTERNAL indicates an unexpected failure. No exception
+  text, identifier, path or proof digest is included. Successful decisions
+  have a null reason. A block says nothing about later stages. The synthetic
+  B rehearsal first blocks at NATIVE_FIVE. Its separate control exercises
+  synthetic source rejection.
+
+This patch does not establish independent reviewer custody or unseen data
+release. Real B validation remains pending. No real assessment, M3 release
+or trading follows from the tests.
 
 ## M2.5.5 historical quality reports
 

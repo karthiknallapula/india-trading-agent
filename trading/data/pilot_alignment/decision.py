@@ -1,10 +1,13 @@
 """M2.5.6B. Offline decisions over a fresh diagnostic and separately verified evidence."""
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
+from pathlib import Path
 from typing import Annotated, Literal, Protocol
 
-from pydantic import Field
+from cryptography.exceptions import InvalidSignature
+from pydantic import Field, model_validator
 
 from trading.domain.common import Identifier, Model, NonEmpty, PositiveCount, Sha256, UtcTimestamp
 from trading.domain.encoding import canonical_json
@@ -64,7 +67,25 @@ INDEPENDENT = {
 }
 
 
+def source_digest():
+    """Bind the on-disk trading package, independent of absolute path and checkout EOL."""
+    root = Path(__file__).resolve().parents[2]
+    files = {}
+    for path in root.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        if path.is_symlink():
+            raise ValueError("Unpinned source link")
+        files[path.relative_to(root).as_posix()] = sha256(
+            path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+    if "data/pilot_alignment/decision.py" not in files:
+        raise ValueError("Missing package sources")
+    return digest(files)
+
+
 class Plan(Model):
+    code_digest: Sha256
     policy: Sha256
     roster: Sha256
     history: Sha256
@@ -156,7 +177,61 @@ class Verifier(Protocol):
         ...
 
 
+Reason = Literal[
+    "RECORD",
+    "TRUST",
+    "REVISION",
+    "ROLES",
+    "REVOKED",
+    "RECEIPT_POLICY",
+    "RECEIPT_FREEZE",
+    "RECEIPT_REVIEWER",
+    "RECEIPT_OWNER",
+    "CHRONOLOGY",
+    "EVIDENCE",
+    "INPUTS",
+    "REPRODUCTION",
+    "DIAGNOSTIC",
+    "NATIVE_FIVE",
+    "DISPOSITIONS",
+    "ROUNDED",
+    "CHECKS",
+    "INDEPENDENCE",
+    "INTERNAL",
+    "DETAILS",
+    "RIGHTS",
+]
+RECEIPTS = {
+    "policy": "RECEIPT_POLICY",
+    "freeze": "RECEIPT_FREEZE",
+    "reviewer": "RECEIPT_REVIEWER",
+    "owner": "RECEIPT_OWNER",
+}
+
+
+class Blocked(Exception):
+    def __init__(self, reason: Reason):
+        self.reason = reason
+
+
+@contextmanager
+def gate(reason: Reason):
+    """Translate expected input failures only. Never propagate private messages."""
+    try:
+        yield
+    except (ValueError, OSError, InvalidSignature) as exc:
+        raise Blocked(reason) from exc
+
+
 class Decision(Model):
+    reason: Reason | None = None
+
+    @model_validator(mode="after")
+    def validate_reason(self):
+        if (self.status == "BLOCKED") != (self.reason is not None):
+            raise ValueError("Inconsistent reason")
+        return self
+
     status: Literal["BLOCKED", "SINGLE_SOURCE_REVIEWED", "ACCEPTED_WITH_LIMITATIONS"]
     dataset: Literal["BLOCKED", "ACCEPTED_WITH_LIMITATIONS"] = "BLOCKED"
     assessment: Sha256 | None = None
@@ -176,6 +251,17 @@ def _require(ok):
 def _matches(section, **expected):
     for key, value in expected.items():
         _require(type(section[key]) is type(value) and section[key] == value)
+
+
+MANDATORY = {
+    "DATA_RIGHTS_AND_RETENTION",
+    "SOURCE_AUTHENTICITY",
+    "POINT_IN_TIME_AVAILABILITY",
+    "INDEPENDENT_ACCEPTANCE",
+    "INDEPENDENT_INTRADAY_COMPARISON",
+    "CORPORATE_ACTION_AND_ADJUSTMENT_REVIEW",
+    "SESSION_VOLUME_ATTRIBUTION",
+}
 
 
 def _diagnostic(report, plan):
@@ -202,18 +288,7 @@ def _diagnostic(report, plan):
     )
     codes = report["blockers"]
     _require(type(codes) is list and len(codes) == len(set(codes)) and set(codes) <= RULES.keys())
-    _require(
-        {
-            "DATA_RIGHTS_AND_RETENTION",
-            "SOURCE_AUTHENTICITY",
-            "POINT_IN_TIME_AVAILABILITY",
-            "INDEPENDENT_ACCEPTANCE",
-            "INDEPENDENT_INTRADAY_COMPARISON",
-            "CORPORATE_ACTION_AND_ADJUSTMENT_REVIEW",
-            "SESSION_VOLUME_ATTRIBUTION",
-        }
-        <= set(codes)
-    )
+    _require(MANDATORY <= set(codes))
     for field, maximum in (("excluded_minutes", 250), ("volume_warnings", 9375)):
         _require(type(coverage[field]) is int and 0 <= coverage[field] <= maximum)
     _require(("PARTIAL_AFTER_CLOSE_COVERAGE" in codes) == (coverage["excluded_minutes"] < 250))
@@ -226,7 +301,8 @@ def _diagnostic(report, plan):
         _require(native["status"] == native["after_close_status"] in {"REVIEW", "BLOCKED"})
         _require(("AFTER_CLOSE_CONFLICT" in codes) == (native["after_close_status"] == "BLOCKED"))
     if plan.scope == "B":
-        _matches(native, status="REVIEW", after_close_status="REVIEW")
+        with gate("NATIVE_FIVE"):
+            _matches(native, status="REVIEW", after_close_status="REVIEW")
         _matches(
             report["alignment"],
             status="REVIEW",
@@ -260,6 +336,8 @@ def _diagnostic(report, plan):
 
 def _actions(record, codes):
     b = record.plan.scope == "B"
+    if not b:
+        _require(codes.isdisjoint({"DAILY_COMPARISON_CONFLICT", "SESSION_QUANTITY_CONFLICT"}))
     actions = {}
     for group in record.groups:
         for code in group.codes:
@@ -286,52 +364,76 @@ def _actions(record, codes):
 def decide(record: Record, report: dict, now: datetime, verifier: Verifier | None = None):
     """Pass the freshly reproduced readiness.summarize result, never an edited projection."""
     try:
-        record = Record.model_validate(record)
-        p = record.plan
-        b = p.scope == "B"
-        _require(verifier is not None and now.utcoffset() is not None)
-        now = now.astimezone(UTC)
-        _require(p.policy == POLICY and p.roster == ROSTER and p.frozen_at < p.cutoff <= now)
-        _require(ROSTER == digest({"symbols": SAMPLE, "days": list(map(str, DAYS))}))
-        _require(b == (p.purpose == "RETROSPECTIVE"))
-        _require(b == (p.reviewer is not None))
-        _require(record.diagnostic == digest(report))
-        codes = _diagnostic(report, p)
-        actions = _actions(record, codes)
-        _require(not record.rounded or b)
-        _require(all(row.agrees() for row in record.rounded))
-        if b and actions["SESSION_VOLUME_ATTRIBUTION"] == "RESOLVE":
-            _matches(report["daily"], session_records=25)
+        with gate("RECORD"):
+            record = Record.model_validate(record)
+            p = record.plan
+            b = p.scope == "B"
+            _require(p.policy == POLICY and p.roster == ROSTER)
+            _require(ROSTER == digest({"symbols": SAMPLE, "days": list(map(str, DAYS))}))
+            _require(b == (p.purpose == "RETROSPECTIVE"))
+        with gate("ROLES"):
+            _require(b == (p.reviewer is not None))
+        with gate("TRUST"):
+            _require(verifier is not None)
+        with gate("CHRONOLOGY"):
+            _require(now.utcoffset() is not None)
+            now = now.astimezone(UTC)
+            _require(p.frozen_at < p.cutoff <= now)
+        with gate("REVISION"):
+            _require(p.code_digest == source_digest())
+        with gate("DIAGNOSTIC"):
+            _require(record.diagnostic == digest(report))
+            try:
+                codes = _diagnostic(report, p)
+            except (KeyError, TypeError) as exc:
+                raise Blocked("DIAGNOSTIC") from exc
+        with gate("DISPOSITIONS"):
+            actions = _actions(record, codes)
+            if b and actions["SESSION_VOLUME_ATTRIBUTION"] == "RESOLVE":
+                _matches(report["daily"], session_records=25)
+        with gate("ROUNDED"):
+            _require(not record.rounded or b)
+            _require(all(row.agrees() for row in record.rounded))
         pin = pin_of(record)
 
         def verify(role, target):
-            receipt = Receipt.model_validate(verifier.receipt(role, target, now))
-            _require(receipt.pin == target and receipt.at <= now)
-            return receipt
+            with gate(RECEIPTS[role]):
+                receipt = Receipt.model_validate(verifier.receipt(role, target, now))
+                _require(receipt.pin == target)
+                return receipt
 
         policy = verify("policy", POLICY)
         freeze = verify("freeze", pin_of(p))
-        _require(policy.at <= freeze.at == p.frozen_at)
+        with gate("CHRONOLOGY"):
+            _require(policy.at <= freeze.at == p.frozen_at)
         needed = COMMON | {c for c, r in RULES.items() if r[int(b)] == "Required"}
         if b:
             needed |= INDEPENDENT
         if record.rounded:
             needed.add("PUBLISHED_ROUNDING_DEFINITIONS")
-        index = Evidence.model_validate(verifier.evidence(record, now))
-        _require(pin_of(index) == record.index and index.plan == pin_of(p))
-        _require(index.diagnostic == record.diagnostic and now < index.valid_until)
-        _require(index.groups == tuple(map(pin_of, record.groups)))
-        _require(index.rounded == tuple(map(pin_of, record.rounded)))
-        _require(needed <= index.checks.keys())
+        with gate("EVIDENCE"):
+            index = Evidence.model_validate(verifier.evidence(record, now))
+            _require(pin_of(index) == record.index and index.plan == pin_of(p))
+            _require(index.diagnostic == record.diagnostic and now < index.valid_until)
+            _require(index.groups == tuple(map(pin_of, record.groups)))
+            _require(index.rounded == tuple(map(pin_of, record.rounded)))
+        with gate("CHECKS"):
+            _require(needed <= index.checks.keys())
         earliest = p.cutoff
         if b:
-            _require(index.reference_upstream not in (None, index.primary_upstream))
+            with gate("INDEPENDENCE"):
+                _require(index.reference_upstream not in (None, index.primary_upstream))
             reviewer = verify("reviewer", pin)
-            _require(reviewer.identity == p.reviewer and reviewer.identity != policy.identity)
-            _require(earliest <= reviewer.at)
+            with gate("ROLES"):
+                _require(reviewer.identity == p.reviewer and reviewer.identity != policy.identity)
+            with gate("CHRONOLOGY"):
+                _require(earliest <= reviewer.at <= now)
             earliest = reviewer.at
         owner = verify("owner", pin)
-        _require(owner.identity == policy.identity and earliest <= owner.at)
+        with gate("ROLES"):
+            _require(owner.identity == policy.identity)
+        with gate("CHRONOLOGY"):
+            _require(earliest <= owner.at <= now)
         return Decision(
             status="ACCEPTED_WITH_LIMITATIONS" if b else "SINGLE_SOURCE_REVIEWED",
             dataset="ACCEPTED_WITH_LIMITATIONS" if b else "BLOCKED",
@@ -346,6 +448,7 @@ def decide(record: Record, report: dict, now: datetime, verifier: Verifier | Non
             ),
             excluded=tuple(sorted(c for c, a in actions.items() if a == "EXCLUDE")),
         )
+    except Blocked as exc:
+        return Decision(status="BLOCKED", reason=exc.reason)
     except Exception:
-        # Includes unavailable verification services. Never echo private evidence.
-        return Decision(status="BLOCKED")
+        return Decision(status="BLOCKED", reason="INTERNAL")

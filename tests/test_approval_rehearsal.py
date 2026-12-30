@@ -11,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_connectivity import AT
 from test_instrument_snapshots import capture, equity
+from test_pilot_approvals import rights_record
 from test_pilot_decision import DAY, NOW, Synthetic
 from test_pilot_intraday import minute, save, synthetic_manifest
 from test_pilot_reconciliation import LATER, batch
@@ -53,7 +54,7 @@ class Signer:
         )
 
 
-def prepare(plan, report):
+def prepare(plan, report, details, rights):
     groups = []
     for code in report["blockers"]:
         rule = d.RULES[code][int(plan.scope == "B")]
@@ -81,10 +82,11 @@ def prepare(plan, report):
         name: proof(name, plan=d.pin_of(plan))
         for name in sorted(d.COMMON | {"DATA_RIGHTS_AND_RETENTION", "SOURCE_AUTHENTICITY"})
     }
+    checks["DATA_RIGHTS_AND_RETENTION"] = rights
     index = d.Evidence(
         plan=d.pin_of(plan),
         diagnostic=d.digest(report),
-        details=a.retain(canonical_json(report)),
+        details=a.retain(canonical_json(details)),
         originals=proof("inventory", history=plan.history, inputs=plan.inputs),
         rights=checks["DATA_RIGHTS_AND_RETENTION"],
         transformations=proof("regular grid only", coverage=report["coverage"]),
@@ -104,11 +106,14 @@ def rehearse(name, history, refs, scope):
     owner = Signer("rehearsal-owner")
     reviewer = Signer("rehearsal-reviewer") if scope == "B" else None
     receipts = {"policy": owner.sign("policy", d.POLICY, NOW - 4 * DAY)}
+    inputs = a.inventory(name, **refs)
+    rights = retain(rights_record(inputs, history))
     plan = d.Plan(
+        code_digest=d.source_digest(),
         policy=d.POLICY,
         roster=d.ROSTER,
         history=history,
-        inputs=retain(a.inventory(name, **refs)),
+        inputs=retain(inputs),
         definitions=proof("exact INR and integer shares"),
         exclusions=proof("after close, trading and point-in-time claims"),
         revision=REVISION,
@@ -119,11 +124,13 @@ def rehearse(name, history, refs, scope):
         cutoff=NOW - 2 * DAY,
     )
     receipts["freeze"] = owner.sign("freeze", d.pin_of(plan), plan.frozen_at)
-    report = a.review(name, plan.cutoff, history=history, readiness=True, **refs)
+    report, details = a.review(
+        name, plan.cutoff, history=history, readiness=True, include_details=True, **refs
+    )
     assert report["status"] == "BLOCKED"
     assert report["coverage"]["regular_minutes"] == 9375
     assert report["coverage"]["five_minute_bars"] == 1875
-    target, index = prepare(plan, report)
+    target, index = prepare(plan, report, details, rights)
     if reviewer:
         # Exercise countersigning a negative case. No independent evidence is claimed.
         repeat = a.review(name, plan.cutoff, history=history, readiness=True, **refs)
@@ -153,9 +160,10 @@ def rehearse(name, history, refs, scope):
 
     initial = assess()
     if reviewer:
-        assert initial.status == "BLOCKED"
+        assert initial.status == "BLOCKED" and initial.reason == "NATIVE_FIVE"
         return {
             "scope_b": initial.status,
+            "scope_b_reason": initial.reason,
             "synthetic_matches": report["intraday_reference"]["matched"],
             "independent_minutes": initial.independent_minutes,
         }
@@ -163,18 +171,18 @@ def rehearse(name, history, refs, scope):
     assert "PARTIAL_AFTER_CLOSE_COVERAGE" in initial.excluded
     assert "INDEPENDENT_ACCEPTANCE" in initial.deferred
     expired = assess(now=trust.expires_at)
-    assert expired.status == "BLOCKED"
+    assert expired.status == "BLOCKED" and expired.reason == "TRUST"
     # Alter a disposable proof only. Restore its bytes before isolating revocation.
     path = private_store.directory(a.STORE[0]) / (index.rights + a.STORE[1])
     original = path.read_bytes()
     path.write_bytes(original + b"changed")
     tampered = assess()
-    assert tampered.status == "BLOCKED"
+    assert tampered.status == "BLOCKED" and tampered.reason == "RIGHTS"
     path.write_bytes(original)
     assert assess() == initial
     refreshed = trust.model_copy(update={"revoked": (receipts["owner"],)})
     revoked = assess(refreshed)
-    assert revoked.status == "BLOCKED"
+    assert revoked.status == "BLOCKED" and revoked.reason == "REVOKED"
     return {
         "scope_a": initial.status,
         "dataset": initial.dataset,
@@ -221,4 +229,4 @@ def test_synthetic_approval_lifecycle(monkeypatch):
 def test_synthetic_label_alone_blocks_otherwise_complete_b():
     report = Synthetic(True).report
     report["intraday_reference"].update(source_kind="SYNTHETIC", independence="SYNTHETIC")
-    assert Synthetic(True, report=report).result().status == "BLOCKED"
+    assert Synthetic(True, report=report).result().reason == "DIAGNOSTIC"

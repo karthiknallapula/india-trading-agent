@@ -14,7 +14,8 @@ def test_every_pilot_blocker_has_one_class_and_source():
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "blockers" for t in node.targets
         ):
-            codes.update(ast.literal_eval(node.value))
+            mandatory = set(ast.literal_eval(node.value))
+            codes.update(mandatory)
         if isinstance(node, ast.Call) and ast.unparse(node.func) == "blockers.append":
             codes.add(ast.literal_eval(node.args[0]))
 
@@ -43,3 +44,4 @@ def test_every_pilot_blocker_has_one_class_and_source():
 
     assert sha256(doc.read_bytes()).hexdigest() == decision.POLICY
     assert classes == decision.RULES
+    assert mandatory == decision.MANDATORY

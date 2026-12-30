@@ -65,6 +65,9 @@ jobs:
           uv run --locked python -VV
           uv run --locked python -c "import pathlib, platform, sys; sys.exit(platform.python_version() != pathlib.Path('.python-version').read_text().strip())"
 
+      - name: Report trading source digest
+        run: uv run --locked python -c "from trading.data.pilot_alignment.decision import source_digest; print('ITA_CODE_DIGEST=' + source_digest())"
+
       - name: Run automated tests
         run: uv run --locked pytest -q -rs --hypothesis-show-statistics
 
