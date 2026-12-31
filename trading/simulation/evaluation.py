@@ -7,7 +7,7 @@ from itertools import product
 from pathlib import Path
 
 from .events import canonical
-from .walkforward import EXPORTS, PIN, STUDY
+from .walkforward import EXPORTS, PIN, STUDY, _registration, _verify_input
 
 # Anchor the original completion receipt independently of the mutable local registry.
 COMPLETE = "6c70af504df618d54a2fdbc265a1ca9e8d2e0ff4981d52f5b69e81c68b47fbf6"
@@ -27,7 +27,7 @@ def _checked(path, digest):
 
 def _evidence(repo):
     root = repo / "runs" / "syn3" / PIN
-    registration = json.loads(_checked(repo / STUDY, PIN))
+    registration = _registration(_checked(repo / STUDY, PIN))
     final = json.loads(_checked(root / "03-complete.json", COMPLETE))
     opened = json.loads(_checked(root / "02-opened.json", final["previous"]))
     ready = json.loads(_checked(root / "01-validated.json", opened["previous"]))
@@ -61,6 +61,7 @@ def _days(world, study, stages):
                 or set(row["sha256"]) != EXPORTS
             ):
                 raise ValueError("Unexpected fold")
+            _verify_input(base / row["day"], study["seed"], row.get("manifest"))
             for name, digest in row["sha256"].items():
                 raw = _checked(base / row["day"] / name, digest)
                 if name == "report.json":

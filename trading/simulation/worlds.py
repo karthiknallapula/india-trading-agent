@@ -14,6 +14,9 @@ from .multisession import Plan, _arguments, _execute, _new_root, _prefixes
 
 # ALPHA is short and BETA long. Common moves cancel at equal filled quantities.
 WORLDS = (("W0", 0), ("W1", 80), ("W2", 20))
+RECIPE = "syn-2-v1"
+DAILY_GROSS = {"W0": 0, "W1": 32, "W2": 8}
+DAILY_NET_SIGN = {"W0": -1, "W1": 1, "W2": -1}
 MINUTE = timedelta(minutes=1)
 NOISE_BPS = 12
 
@@ -110,7 +113,7 @@ def _build(plan, world, edge):
         references_sha256=sha256(
             canonical([r.model_dump(mode="json") for r in references])
         ).hexdigest(),
-        recipe="syn-2-v1",
+        recipe=RECIPE,
         mode=plan.mode,
         world=world,
         base=plan.model_dump(mode="json"),
@@ -127,7 +130,7 @@ def _build(plan, world, edge):
     return canonical(manifest), inputs
 
 
-def _check(world, summary):
+def _check(world, summary, *, daily_gross=DAILY_GROSS, daily_net_sign=DAILY_NET_SIGN):
     for day in summary["sessions"]:
         m = day["metrics"]
         gross, net = m["gross"], m["net"]
@@ -135,8 +138,8 @@ def _check(world, summary):
             m["episodes"] != 2
             or m["fills"] != 4
             or m["fees"] <= 0
-            or gross != {"W0": 0, "W1": 32, "W2": 8}[world]
-            or (net <= 0 if world == "W1" else net >= 0)
+            or gross != daily_gross[world]
+            or net * daily_net_sign[world] <= 0
         ):
             raise ValueError(f"Unexpected control result for {world} on {day['day']}")
 

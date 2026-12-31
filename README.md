@@ -2833,6 +2833,15 @@ uv run --locked --offline python -m trading.simulation.walkforward verify
   without replaying. Keep the same revision and retain the complete directory
   under `runs/syn3/<registration SHA-256>/`.
 
+SYN-9 checks the registered mode, recipe, strategy, capital reset, selection,
+trading prohibition and daily control expectations against the implementation.
+The initial and holdout checks reload each retained input dataset, validate its
+artifacts and compare its manifest digest with the session receipt. An initial
+input failure blocks opening before the claim. When the validation receipt
+binds a frozen record from another revision, the error identifies the preparing
+commit. Use that revision for walk-forward verification. Never repeat an
+opening to resolve a checkout mismatch.
+
 The opening limit applies to this local registry. An operator who can erase or
 replace the registry or run another checkout can reproduce the public synthetic
 inputs. These controls rehearse study procedures only. A real holdout still
@@ -2848,7 +2857,8 @@ uv run --locked --offline python -m trading.simulation.evaluation
 
 The command emits canonical JSON on stdout. It reads the original registration,
 the pinned completion receipt, its linked evidence, both result sets and all
-five daily exports per world and date. It never calls Git, generates inputs,
+five daily exports per world and date. It also checks the retained input
+datasets against the original manifests. It never calls Git, generates inputs,
 opens the holdout or writes to the registry. A fresh clone lacks the ignored
 evidence. Missing or altered evidence returns `BLOCKED` and exit code 2.
 Keep the original registry intact. Do not repeat the study for this report.

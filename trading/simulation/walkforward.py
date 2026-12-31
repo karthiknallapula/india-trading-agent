@@ -3,17 +3,19 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
-from trading.data.synthetic import generate_session
+from trading.data.storage import DATASET_ID, FrozenFeed
+from trading.data.synthetic import SESSION, generate_session, run_name
 
 from .events import canonical
 from .multisession import Plan, _dated_session, _day, _new_root
 from .replay import _paired_session
-from .worlds import WORLDS, _build, _check
+from .worlds import DAILY_GROSS, DAILY_NET_SIGN, RECIPE, WORLDS, _build, _check
 
 STUDY = "studies/syn3.json"
 PIN = "2ed74d33f627bc62162e7e9a290bb7d4fe9356b979b3db931129a5f6aafdee2c"
@@ -41,10 +43,31 @@ def _preflight(repo):
     return commit, raw
 
 
+def _registration(raw):
+    study = json.loads(raw)
+    expected = dict(
+        mode="SYNTHETIC_ONLY",
+        recipe=RECIPE,
+        strategy="paired-rsi-v1",
+        capital="RESET_DAILY",
+        selection="NONE",
+        trading_authorized=False,
+        daily_gross=DAILY_GROSS,
+        daily_net_sign=DAILY_NET_SIGN,
+    )
+    # JSON comparison distinguishes false from 0 and integers from floats.
+    if not isinstance(study, dict) or any(
+        json.dumps(study.get(key), sort_keys=True) != json.dumps(value, sort_keys=True)
+        for key, value in expected.items()
+    ):
+        raise ValueError("Registration does not match the synthetic controls")
+    return study
+
+
 def _freeze(commit, raw):
     if _digest(raw) != PIN:
         raise ValueError("Registration changed")
-    study = json.loads(raw)
+    study = _registration(raw)
     phases = [
         (phase, day) for phase in ("development", "validation", "holdout") for day in study[phase]
     ]
@@ -61,6 +84,12 @@ def _freeze(commit, raw):
     for index, (phase, day) in enumerate(phases):
         session = _dated_session(base, date.fromisoformat(day))
         spec = _paired_session(session, plan.seed, commit, fees=plan.fees).run
+        if (
+            study["mode"] != plan.mode
+            or study["capital"] != plan.capital
+            or study["strategy"] != f"{spec.strategy.name}-{spec.strategy.version}"
+        ):
+            raise ValueError("Registration does not match replay")
         specs[day] = spec
         folds.append(
             dict(
@@ -100,7 +129,32 @@ def _require(path, record):
     return _digest(raw)
 
 
-def _stage(root, plan, specs, folds, *, holdout):
+def _require_frozen(root, frozen):
+    path = root / "00-frozen.json"
+    if path.is_symlink():
+        raise ValueError("Redirected frozen record")
+    retained = path.read_bytes()
+    if retained == canonical(frozen):
+        return _digest(retained)
+
+    # Only suggest switching revisions when the validation receipt binds these bytes.
+    record = json.loads(retained)
+    previous = record.get("commit") if isinstance(record, dict) else None
+    ready_path = root / "01-validated.json"
+    if (
+        isinstance(previous, str)
+        and re.fullmatch("[0-9a-f]{40}", previous)
+        and previous != frozen["commit"]
+        and not ready_path.is_symlink()
+        and ready_path.is_file()
+    ):
+        ready = json.loads(ready_path.read_bytes())
+        if isinstance(ready, dict) and ready.get("previous") == _digest(retained):
+            raise ValueError(f"Registry was prepared at {previous}. Verify from that checkout.")
+    raise ValueError("Changed study evidence in 00-frozen.json")
+
+
+def _stage(root, plan, specs, folds, study, *, holdout):
     stop = len(folds) if holdout else sum(f["phase"] != "holdout" for f in folds)
     prefix = plan.model_copy(update={"sessions": stop})
     stage = "holdout" if holdout else "initial"
@@ -124,12 +178,25 @@ def _stage(root, plan, specs, folds, *, holdout):
             row = _day(folder / day, data, prefix, expected_spec=specs[day])
             row.update(phase=fold["phase"], experiment=fold["experiment"])
             days.append(row)
-        _check(world, dict(sessions=days))
+        _check(
+            world,
+            dict(sessions=days),
+            daily_gross=study["daily_gross"],
+            daily_net_sign=study["daily_net_sign"],
+        )
         records[world] = dict(world_sha256=_digest(manifest), sessions=days)
     return records
 
 
-def _verify_stage(root, stage, folds):
+def _verify_input(day, seed, manifest):
+    path = day / "input" / DATASET_ID / run_name(seed, SESSION)
+    if any(p.is_symlink() or p.is_junction() for p in (path, *path.parents)):
+        raise ValueError("Redirected study input")
+    if FrozenFeed(path).digest != manifest:
+        raise ValueError("Study input manifest mismatch")
+
+
+def _verify_stage(root, stage, folds, seed):
     raw = (root / stage / "results.json").read_bytes()
     results = json.loads(raw)
     if set(results) != dict(WORLDS).keys():
@@ -144,6 +211,7 @@ def _verify_stage(root, stage, folds):
                 or set(row["sha256"]) != EXPORTS
             ):
                 raise ValueError("Fold changed")
+            _verify_input(folder / fold["day"], seed, row.get("manifest"))
             for name, digest in row["sha256"].items():
                 if _digest((folder / fold["day"] / name).read_bytes()) != digest:
                     raise ValueError("Export changed")
@@ -154,20 +222,21 @@ def _verify_stage(root, stage, folds):
 
 def _run(root, commit, raw, action):
     plan, specs, frozen = _freeze(commit, raw)
+    study = json.loads(raw)
     folds = frozen["folds"]
     initial = [f for f in folds if f["phase"] != "holdout"]
     reserved = folds[len(initial) :]
     if action == "prepare":
         _new_root(root)
         _append(root / "00-frozen.json", frozen)
-        records = _stage(root, plan, specs, folds, holdout=False)
+        records = _stage(root, plan, specs, folds, study, holdout=False)
         _append(root / "initial/results.json", records)
-    pin = _require(root / "00-frozen.json", frozen)
+    pin = _require_frozen(root, frozen)
     ready = dict(
         event="VALIDATED",
         previous=pin,
         mode=plan.mode,
-        results=_verify_stage(root, "initial", initial),
+        results=_verify_stage(root, "initial", initial, plan.seed),
     )
     if action == "prepare":
         _append(root / "01-validated.json", ready)
@@ -184,7 +253,7 @@ def _run(root, commit, raw, action):
         if (root / "holdout").exists() or (root / "03-complete.json").exists():
             raise FileExistsError("Holdout already consumed")
         _append(root / "02-opened.json", claim)
-        records = _stage(root, plan, specs, folds, holdout=True)
+        records = _stage(root, plan, specs, folds, study, holdout=True)
         _append(root / "holdout/results.json", records)
     elif action != "verify":
         raise ValueError("Unknown action")
@@ -192,7 +261,7 @@ def _run(root, commit, raw, action):
         event="COMPLETE",
         previous=_require(root / "02-opened.json", claim),
         mode=plan.mode,
-        results=_verify_stage(root, "holdout", reserved),
+        results=_verify_stage(root, "holdout", reserved, plan.seed),
     )
     if action == "open":
         _append(root / "03-complete.json", complete)

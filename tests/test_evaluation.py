@@ -1,4 +1,5 @@
 import json
+import shutil
 import socket
 import subprocess
 from decimal import Decimal as D
@@ -8,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from trading.data.storage import manifest_digest, publish_dataset
+from trading.data.synthetic import generate_session
 from trading.simulation import evaluation as ev
 from trading.simulation import walkforward
 from trading.simulation.events import canonical
@@ -70,6 +73,8 @@ def study(tmp_path, monkeypatch):
     target.write_bytes(registration)
     root = tmp_path / "runs" / "syn3" / ev.PIN
     config = json.loads(registration)
+    source = tmp_path / "sample"
+    manifest = manifest_digest(publish_dataset(source, generate_session(config["seed"])))
 
     def write(path, value):
         raw = canonical(value)
@@ -94,12 +99,13 @@ def study(tmp_path, monkeypatch):
                 if (stage == "holdout") != (fold["phase"] == "holdout"):
                     continue
                 date = fold["day"]
+                shutil.copytree(source, folder / date / "input")
                 report = dict(
                     result="COMPLETE",
                     open={},
                     fee_status="FINAL",
                     run_id=world + date,
-                    manifest=date,
+                    manifest=manifest,
                     episodes=[dict(closed=1, gross_realized=gross)],
                     balance=dict(fees=24, fixed=0, cash=10000 + gross - 24),
                 )
@@ -109,7 +115,7 @@ def study(tmp_path, monkeypatch):
                     dict(
                         **fold,
                         run_id=world + date,
-                        manifest=date,
+                        manifest=manifest,
                         opening=10000,
                         closing=10000 + gross - 24,
                         sha256=hashes,
@@ -189,3 +195,13 @@ def test_corrupted_variant_remains_in_trial_log(study, file):
     assert result["trial_log"]["W1"]["status"] == "FAILED"
     assert result["trial_log"]["W2"]["status"] == "VERIFIED"
     assert result["multiple_testing"]["family_size"] == 3
+
+
+def test_evaluation_rejects_changed_holdout_input(study):
+    repo, root = study
+    file = next((root / "holdout/W1/2026-01-12/input").rglob("reference.json"))
+    file.write_bytes(b"{}")
+    result = ev.evaluate(repo)
+    assert result["status"] == "BLOCKED" and "worlds" not in result
+    assert result["trial_log"]["W1"]["status"] == "FAILED"
+    assert result["trial_log"]["W2"]["status"] == "VERIFIED"
