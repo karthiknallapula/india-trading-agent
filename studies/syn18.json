@@ -1,0 +1,12 @@
+{
+  "study": "syn-18-v1",
+  "mode": "SYNTHETIC_ONLY",
+  "selection": "NONE",
+  "trading_authorized": false,
+  "parent_sha256": "c9b7e1646352ea2c15b09a3dde53f90b82a36abf8587aa44f005672b84e8bb8a",
+  "ttl_us": [174999999, 175000000, 175000001],
+  "design": "Use the SYN-17 seven-share, volume-40 shifted fixture at all three inherited adverse offsets. Vary only synthetic entry lifetime. Working at minute 3 plus 4 seconds and one second cancellation latency put effective cancellation one microsecond before, at or one microsecond after the end of minute 5.",
+  "prediction": "Both first entries fill four shares in minute 4. If minute 5 ends after cancellation the remaining three cancel. Equality and earlier bar ends admit all three remaining shares exactly once, even when evaluated after cancellation.",
+  "checks": "Nine distinct reconciled replays on one feed. Check actual cancellation times, both symbols, delivery times and quantities, sealed venue and final journal order state. Preserve deviations as REVIEW.",
+  "limits": "Synthetic matching semantics only. No strategy, production timing, holdout or trading changes."
+}
