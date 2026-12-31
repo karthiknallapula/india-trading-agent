@@ -2902,3 +2902,26 @@ canonical JSON. The commit argument labels the checkout as in SYN-1.
 ```sh
 uv run --locked --offline python -m tools.check_syn5 --commit "$(git rev-parse HEAD)"
 ```
+
+### SYN-6 synthetic scanner scale checks
+
+Run `uv run --locked --offline pytest -q tests/test_scanner_scale.py` on Linux
+for both the 64 and 2,048 active listing cases. Other platforms run the small
+case and the future-data check. The tests extend the fictional lifecycle
+fixture in temporary storage. Four eight-minute sessions give 65,536 candles
+in the larger case. This measures breadth only. It does not establish full-day
+throughput, exchange coverage or suitability for trading.
+
+The tests check every passing rank across two different prior-session turnover
+orders. A held name and a pending name retain monitoring slots even when
+liquidity filters fail. Five other names receive feature snapshots, with a
+stable ID tie-break at the capacity boundary. The audit retains an inactive
+listing when its symbol is reused. A separate check removes later sessions
+and reference changes and alters unpublished volume, then compares the earlier
+screen key, coverage, ties and watchlist.
+
+Each size reports elapsed seconds and peak Python allocations traced during
+two scans on an already loaded feed. The timing includes tracing overhead.
+It excludes generation, publication and loading. The memory figure excludes
+the existing feed and is not total process memory. These measurements are
+diagnostics without a machine-specific pass threshold.
