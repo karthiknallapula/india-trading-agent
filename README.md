@@ -3053,7 +3053,7 @@ authorization follows from these controls.
 ### SYN-13 private experiment history
 
 Use the history runner for recorded synthetic work from a clean checkout.
-A recorded attempt is a calibration batch, an execution study (SYN-14 through SYN-17) or a
+A recorded attempt is a calibration batch, an execution study (SYN-14 through SYN-18) or a
 read-only audit of the retained SYN-3 study. The calibration evidence contains all 4,000
 per-trial win counts in registered seed order. A failed or interrupted
 batch records its disposition, without guessing missing results. The
@@ -3203,3 +3203,28 @@ minute 10. Cancellation takes effect one second after the cutoff.
 Completing the initial order in minute 4 allows re-entry in minute 8.
 These checks leave strategy, timing and risk rules unchanged. They
 apply only to the synthetic session.
+
+### SYN-18 partial fill at the cancellation boundary
+
+Registration `studies/syn18.json` at `92b9dbe` fixes three entry lifetimes
+and three adverse price offsets. Use the saved SYN-13 checkpoint or
+`--first` for a new history.
+
+```sh
+uv run --locked --offline python -m tools.syn13 run SYN18 --actor researcher --head HEAD_DIGEST
+```
+
+The SYN-17 volume-40 fixture fills four of seven shares in minute 4.
+The next bar ends at minute 6. The synthetic venue permits a match when
+the entire bar ends at or before effective cancellation. The study
+moves that deadline by a microsecond in either direction and includes
+exact equality. A negative `cancel_minus_bar_end_us` means cancellation
+precedes the bar end. The remaining three shares should cancel only
+in that case.
+
+Each trace checks both symbols against the actual venue deadline,
+acknowledged deliveries, final order status and released reservations.
+Bar evaluation occurs two seconds after the bar ends. This later
+evaluation must preserve eligible fills without creating duplicates.
+Only synthetic study lifetimes change. This exercise establishes no
+broker-specific cancellation guarantee.
