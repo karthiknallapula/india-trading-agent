@@ -2964,3 +2964,29 @@ historical check requires all 75 bars and conservation of that day's volume.
 Reported total and slowest scan times exclude fixture creation, verification
 of the stored feed and test assertions. This samples decisions across a day.
 It does not measure every-minute throughput or simulate orders.
+
+### SYN-10 synthetic audit regressions
+
+The evaluation test runs prepare, open and verify in a new temporary registry
+with real SYN-3 replays. The production SYN-4 anchor rejects this registry.
+The test then scopes the temporary completion digest to one evaluation. It
+checks 15 sessions, 30 closed trades and five-day net totals of −119.80,
++40.20 and −79.80 for W0, W1 and W2 respectively. These constructed controls
+test accounting and sequencing only. The original registration, production
+anchor and consumed registry remain unchanged.
+
+The inventory property compares each posting and remaining lot against a
+queue of individual shares. Explicit long and short examples exercise
+oldest-lot selection, partial consumption and reversal.
+
+Both CI platforms run the SYN-5 report in separate Python processes with
+hash seeds 17 and 991. Each process compares 30 daily exports across two
+fresh runs. The test requires identical report bytes across processes on
+the same platform, including the summary digests that bind those exports.
+It prints a SHA-256 with line endings normalized for comparing CI logs.
+
+Run the focused checks from the repository root with locked dependencies.
+
+```sh
+uv run --locked --offline pytest -q tests/test_evaluation.py::test_fresh_walkforward_to_evaluation tests/test_synthetic_properties.py::test_fifo_conservation_across_reversals tests/test_syn5_stress.py
+```

@@ -1,5 +1,6 @@
 """SYN-5 properties on fresh fictional paths. Never consume a registered study."""
 
+from collections import Counter, deque
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
@@ -9,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from trading.data.synthetic import TICK, generate_session
@@ -145,7 +146,11 @@ def test_bad_multiplier(bad):
         max_size=18,
     )
 )
+@example([(1, 200), (1, 400), (-1, 600)])
+@example([(-2, 600), (-2, 400), (3, 200), (2, 300)])
 def test_fifo_conservation_across_reversals(path):
+    # Independent reference inventory, one entry per share in acquisition order.
+    shares = deque()
     lots = []
     position = 0
     cash = realized = collateral = D(0)
@@ -153,7 +158,26 @@ def test_fifo_conservation_across_reversals(path):
         if not qty:
             continue
         price = ticks * TICK
-        lots, posting = allocate(lots, f"{i:064x}", qty, price, ())
+        trade = f"{i:064x}"
+        lots, posting = allocate(lots, trade, qty, price, ())
+        side = 1 if qty > 0 else -1
+        changes = Counter()
+        expected = D(0)
+        for _ in range(abs(qty)):
+            if shares and shares[0][1] != side:
+                source, direction, cost = shares.popleft()
+                expected += direction * (price - cost)
+                changes[source] += side
+            else:
+                shares.append((trade, side, price))
+                changes[trade] += side
+        assert posting.lots == tuple(changes.items())
+        assert posting.realized == expected
+        assert list(shares) == [
+            (lot.trade, 1 if lot.quantity > 0 else -1, lot.price)
+            for lot in lots
+            for _ in range(abs(lot.quantity))
+        ]
         position += qty
         cash += posting.cash
         realized += posting.realized

@@ -205,3 +205,40 @@ def test_evaluation_rejects_changed_holdout_input(study):
     assert result["status"] == "BLOCKED" and "worlds" not in result
     assert result["trial_log"]["W1"]["status"] == "FAILED"
     assert result["trial_log"]["W2"]["status"] == "VERIFIED"
+
+
+def test_fresh_walkforward_to_evaluation(tmp_path, monkeypatch):
+    """Exercise the full receipt chain in an isolated registry with real replays."""
+    raw = (Path(__file__).resolve().parents[1] / ev.STUDY).read_bytes()
+    registration = tmp_path / ev.STUDY
+    registration.parent.mkdir()
+    registration.write_bytes(raw)
+    root = tmp_path / "runs" / "syn3" / ev.PIN
+    commit = "c" * 40
+    assert walkforward._run(root, commit, raw, "prepare")["event"] == "VALIDATED"
+    assert not (root / "holdout").exists()
+    complete = walkforward._run(root, commit, raw, "open")
+    assert complete["event"] == "COMPLETE"
+    assert walkforward._run(root, commit, raw, "verify") == complete
+
+    # Only the test registry's anchor differs. Keep production verification intact.
+    digest = sha256(canonical(complete)).hexdigest()
+    assert digest != ev.COMPLETE
+    assert ev.evaluate(tmp_path)["status"] == "BLOCKED"
+    with monkeypatch.context() as patch:
+        patch.setattr(ev, "COMPLETE", digest)
+        result = ev.evaluate(tmp_path)
+    assert result["status"] == "DESCRIPTIVE_ONLY"
+    assert result["source_commit"] == commit
+    assert result["trading_authorized"] is False
+    expected = {"W0": D("-119.80"), "W1": D("40.20"), "W2": D("-79.80")}
+    assert result["worlds"].keys() == expected.keys()
+    for world, net in expected.items():
+        trial = result["trial_log"][world]
+        assert trial["status"] == "VERIFIED"
+        assert len(set(trial["run_ids"])) == 5
+        report = result["worlds"][world]
+        assert [report["phases"][phase]["sessions"] for phase in ev.PHASES] == [2, 2, 1]
+        totals = report["all_days_descriptive"]
+        assert totals["sessions"] == 5 and totals["closed_trades"] == 10
+        assert totals["net"] == net
