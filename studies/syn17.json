@@ -1,0 +1,14 @@
+{
+  "study": "syn-17-v1",
+  "mode": "SYNTHETIC_ONLY",
+  "selection": "NONE",
+  "trading_authorized": false,
+  "parent_sha256": "2ef73acc9451b12042086c2deb680ea633ee7c39817170d5906cf1db320010ef",
+  "cap": 7,
+  "volumes": [40, 69, 70],
+  "design": "Use the SYN-16 shifted feed. Change only minute 4 volume on both names. Replay each volume at all three inherited adverse offsets. Keep price, strategy, clock and limits fixed.",
+  "prediction": "At 10 percent participation first entries fill 4+3, 6+1 and 7 respectively. Split cases exit in minute 7 and generate a new opening signal, but no filled re-entry. Whole cases exit in minute 6 and re-enter in minute 8.",
+  "diagnostic": "Trace first post-exit opening signal, risk verdict, venue entry working time, first candidate bar, lifetime, entry cutoff, cancellation and filled quantities. Distinguish a veto from an accepted order with no complete bar before cancellation.",
+  "checks": "Require nine distinct reconciled runs, three distinct feeds, unchanged first opening decisions in time and direction, predictions on both names and an evidenced reason for each missed re-entry. Preserve deviations as REVIEW.",
+  "limits": "Synthetic boundary test only. No timing changes, parameter selection, holdout or trading."
+}
