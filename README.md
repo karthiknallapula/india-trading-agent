@@ -2793,9 +2793,11 @@ approximately ±12 basis points of each instrument's daily volume, rounded
 to whole shares. After the scheduled exits, minute 21 touches the upper
 band and minute 22 has zero volume. An after-close observation is recorded
 separately for each instrument and excluded from the regular feed.
+These observations do not demonstrate execution under scarce liquidity.
+SYN-11 separately exercises orders while they are due.
 
 Before replay, W0.json, W1.json and W2.json freeze the recipe, plan, source
-references, daily candle hashes and stress observations. Each world reuses
+references, daily candle hashes and fixture observations. Each world reuses
 SYN-1 daily accounting and records its world digest in its summary. Only
 `controls.json` indicates that all three controls passed. A completed replay
 alone does not certify the expected outcome. The price changes are planted
@@ -2990,3 +2992,21 @@ Run the focused checks from the repository root with locked dependencies.
 ```sh
 uv run --locked --offline pytest -q tests/test_evaluation.py::test_fresh_walkforward_to_evaluation tests/test_synthetic_properties.py::test_fifo_conservation_across_reversals tests/test_syn5_stress.py
 ```
+
+### SYN-11 partial entries and delayed exits
+
+Run `uv run --locked --offline pytest -q tests/test_execution_stress.py`.
+Two temporary paired replays use identical prices. Minute numbers start at
+zero. In both replays, minute 4 has volume 20 per instrument. At 10%
+participation, each four-share entry fills two shares in minute 4 and
+the remaining two on the same order in minute 5.
+
+Both deadline reductions are due for minute 15. The control fills them in
+that bar. The second replay changes only that bar's volume to zero for both
+instruments. The venue records zero use, both positions remain open, and
+the reductions fill in minute 17. The test checks the working orders before
+settlement, positions at the publication cutoffs, signed fills, cumulative
+quantities, slot use and final accounting. Each replay closes two episodes
+with six fills, zero gross, 23.96 in charges and 9,976.04 in closing cash.
+The flat prices isolate timing and fee attribution. They establish no
+estimate of real execution costs. The registered worlds remain unchanged.
