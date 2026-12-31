@@ -1,0 +1,11 @@
+{
+  "study": "syn-16-v1",
+  "mode": "SYNTHETIC_ONLY",
+  "selection": "NONE",
+  "trading_authorized": false,
+  "parent_sha256": "6a76d36536b95231f1f1b512e81043a33d25a8b74006489a64df2ae07ce94b18",
+  "design": "Fresh paired replays of all nine SYN-15 cap/offset cases. Use the SYN-15 feed in both arms, replacing only the closes at minutes 4 and 5 for both symbols with SYN-14 closes in the shifted arm. Verify exactly four differences and no other changes.",
+  "prediction": "At each cap and offset, match both initial filled entries including timing, quantities and prices. Only shifted closes produce a CLOSE signal and exit fill per symbol before minute 11. Expect a second filled entry per symbol only in shifted cases at caps 2 and 4. Count distinct orders, not partial fills.",
+  "checks": "Reconcile all 18 distinct replays. Require every paired prediction, no signal divergence before first changed close availability, two episodes without re-entry or four with re-entry. Retain any disagreement as REVIEW.",
+  "limits": "Joint close intervention on one deterministic synthetic session. No inference about individual minutes or symbols, real markets, parameter selection or holdout."
+}
