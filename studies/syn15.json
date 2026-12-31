@@ -1,0 +1,12 @@
+{
+  "study": "syn-15-v1",
+  "mode": "SYNTHETIC_ONLY",
+  "trading_authorized": false,
+  "selection": "NONE",
+  "parent_sha256": "0490ec323b03b917f64b4cf2db79870701fb3816abc38c92fbd8ef74f0938504",
+  "objective": "Isolate early exit and re-entry by restoring the original indicator closes at entry while retaining the SYN-14 opening prices and liquidity.",
+  "fixture": "Inherit the pinned SYN-14 design. At minutes 4 and 5 only, restore each original session-v1 close, widening the shifted high or low only as needed to include that close. No strategy changes.",
+  "method": "Replay all nine cap and adverse offset pairs on one control feed. Compare gross, fees and net against zero offset at the same cap. Inspect signals and entry order counts against the retained SYN-14 observations.",
+  "checks": "Keep SYN-14 checks. Require identical signal sequences across the grid, unchanged fill paths within cap, one fully filled entry order per symbol per case, and exits no earlier than minute 11. Preserve any failure as REVIEW.",
+  "limits": "The intrabar range can change along with close. No isolated causal claim, ranking, market inference, holdout or trading."
+}
