@@ -74,3 +74,84 @@ def test_reconciliation_failures_remain_visible(monkeypatch):
     assert result["status"] == "REVIEW" and "INCOMPLETE_GRID" in result["findings"]
     assert len(result["cases"]) == 9
     assert all("error" in row for row in result["cases"])
+
+
+def test_logged_close_control(tmp_path):
+    head = history.attempt(
+        tmp_path,
+        "SYN15",
+        history.ZERO,
+        "test",
+        "a" * 40,
+        lambda: datetime(2026, 12, 31, tzinfo=UTC),
+    )
+    events, _ = history.read(tmp_path / "runs/syn13", head)
+    assert [e.state for e in events] == ["STARTED", "COMPLETED"]
+    result = json.loads(events[-1].evidence)
+    assert result["registration_sha256"] == costs.CONTROL_PIN
+    assert result["status"] == "RECONCILED" and not result["trading_authorized"]
+    rows = result["cases"]
+    assert [(r["cap"], r["offset_ticks"]) for r in rows] == [
+        (c, t) for c in (2, 4, 7) for t in (0, 1, 4)
+    ]
+    assert [Decimal(r["metrics"]["net"]) for r in rows] == list(
+        map(Decimal, "-11.58 -11.98 -12.38 0.44 -0.36 -1.16 18.47 17.07 15.67".split())
+    )
+    for row in rows:
+        assert row["signals"] == rows[0]["signals"]
+        assert row["same_fill_path"] and row["first_exit_minute"] == 15
+        assert row["entry_orders"] == dict.fromkeys(costs.SYMBOLS, 1)
+        assert row["entries"] == dict.fromkeys(costs.SYMBOLS, row["cap"])
+        assert row["metrics"]["episodes"] == 2
+        assert row["split_entries"] == (2 if row["cap"] == 7 else 0)
+        assert not row["findings"]
+
+
+def test_control_changes_only_entry_close_and_required_range():
+    study = json.loads(costs.STUDY.read_bytes())
+    original = costs.generate_session(study["seed"])
+    parent = costs._fixture(study)
+    control = costs._fixture(study, restore_close=True)
+    changed = 0
+    for raw, old, new in zip(original.candles, parent.candles, control.candles, strict=True):
+        minute = (old.start_at - original.sessions[-1].open_at).total_seconds() / 60
+        if minute in (4, 5):
+            changed += 1
+            assert new == old.model_copy(
+                update=dict(
+                    close=raw.close, high=max(old.high, raw.close), low=min(old.low, raw.close)
+                )
+            )
+        else:
+            assert old == new
+    assert changed == 4
+
+
+def test_control_flags_drift_and_early_exit():
+    start = datetime(2026, 1, 6, tzinfo=UTC)
+    fills = [
+        dict(symbol=s, purpose=p, order="one", quantity=2, start=start.isoformat())
+        for s in costs.SYMBOLS
+        for p in ("ENTRY", "EXIT")
+    ]
+    rows = [
+        dict(metrics={}, cap=2, signals=[i], executions=fills, findings=[], same_fill_path=False)
+        for i in (1, 2)
+    ]
+    rows[1]["executions"] = fills + [dict(fills[0], order="two")]
+    costs._check_control(rows, start)
+    assert set(rows[1]["findings"]) == {
+        "SIGNAL_PATH",
+        "FILL_PATH",
+        "ENTRY_MISMATCH_syn:ALPHA",
+        "EXIT_TIMING_syn:ALPHA",
+        "EXIT_TIMING_syn:BETA",
+    }
+
+
+def test_control_pin(tmp_path, monkeypatch):
+    edited = tmp_path / "control.json"
+    edited.write_bytes(costs.CONTROL.read_bytes() + b" ")
+    monkeypatch.setattr(costs, "CONTROL", edited)
+    with pytest.raises(ValueError, match="SYN-15 registration"):
+        costs.run("a" * 40, control=True)

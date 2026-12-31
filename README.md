@@ -3053,7 +3053,7 @@ authorization follows from these controls.
 ### SYN-13 private experiment history
 
 Use the history runner for recorded synthetic work from a clean checkout.
-A recorded attempt is a calibration batch, a SYN-14 execution study or a
+A recorded attempt is a calibration batch, a SYN-14 or SYN-15 execution study or a
 read-only audit of the retained SYN-3 study. The calibration evidence contains all 4,000
 per-trial win counts in registered seed order. A failed or interrupted
 batch records its disposition, without guessing missing results. The
@@ -3130,3 +3130,26 @@ strategy exits and re-enters. The seven-share entries fill across two bars.
 Comparisons across sizes therefore include changes in timing and turnover.
 This is a synthetic execution diagnostic with no parameter selection,
 real-market cost estimate or historical holdout access.
+
+### SYN-15 entry close control
+
+Registration `studies/syn15.json` at `cd79504` pins the SYN-14 design.
+Use the saved history head as above.
+
+```sh
+uv run --locked --offline python -m tools.syn13 run SYN15 --actor researcher --head HEAD_DIGEST
+```
+
+At minutes 4 and 5 the control restores the original session closes and
+widens the high or low only where needed to include the close. It keeps
+the shifted opens, liquidity, RSI rule and order limits. The range can
+also influence fills, so this comparison cannot attribute changes solely
+to the close.
+
+The nine cases must pass the original checks, share a nonempty signal
+sequence and preserve fill timing, direction and quantity across offsets
+at each size. Each symbol must have one filled entry order for the full
+cap, possibly split across bars, and no exit fill before minute 11.
+History retains entry order counts, first exit minute and any findings.
+A signal alone does not imply a fill. SYN-14 retains its REVIEW outcome.
+Neither study selects a size or estimates real trading performance.

@@ -1,9 +1,9 @@
-"""SYN-14. Registered full replays for fictional size and adverse-fill scenarios."""
+"""SYN-14 and SYN-15. Registered full replays for fictional size and adverse-fill scenarios."""
 
 import json
 from contextlib import closing
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
@@ -20,10 +20,13 @@ from .replay import Session, paired
 STUDY = Path(__file__).resolve().parents[2] / "studies/syn14.json"
 PIN = "0490ec323b03b917f64b4cf2db79870701fb3816abc38c92fbd8ef74f0938504"
 REGISTRATION = "8a89926a45452cee95350229a264c02f903d72eb"
+CONTROL = STUDY.with_name("syn15.json")
+CONTROL_PIN = "6a76d36536b95231f1f1b512e81043a33d25a8b74006489a64df2ae07ce94b18"
+CONTROL_REGISTRATION = "cd795045e282b22167bceccf264460ab9077483c"
 SYMBOLS = ("syn:ALPHA", "syn:BETA")
 
 
-def _fixture(study):
+def _fixture(study, *, restore_close=False):
     data = generate_session(study["seed"])
     start = data.sessions[-1].open_at
     candles = []
@@ -38,6 +41,10 @@ def _fixture(study):
             continue
         delta = ticks * TICK * (1 if c.instrument_id == SYMBOLS[0] else -1)
         fields = {k: getattr(c, k) + delta for k in ("open", "high", "low", "close")}
+        if restore_close and minute in (4, 5):
+            fields.update(
+                close=c.close, high=max(fields["high"], c.close), low=min(fields["low"], c.close)
+            )
         if minute == 4:
             fields["volume"] = study["first_entry_volume"]
         candles.append(c.model_copy(update=fields))
@@ -149,16 +156,53 @@ def _compare(rows):
     return issues
 
 
+def _check_control(rows, start):
+    reference = None
+    for row in rows:
+        if "metrics" not in row:
+            continue
+        flags = row["findings"]
+        if reference is None:
+            reference = row["signals"]
+        if not reference or row["signals"] != reference:
+            flags.append("SIGNAL_PATH")
+        if not row.get("same_fill_path"):
+            flags.append("FILL_PATH")
+        counts = row["entry_orders"] = {}
+        exits = []
+        for symbol in SYMBOLS:
+            fills = [f for f in row["executions"] if f["symbol"] == symbol]
+            entries = [f for f in fills if f["purpose"] == "ENTRY"]
+            counts[symbol] = len({f["order"] for f in entries})
+            if counts[symbol] != 1 or sum(f["quantity"] for f in entries) != row["cap"]:
+                flags.append(f"ENTRY_MISMATCH_{symbol}")
+            times = [datetime.fromisoformat(f["start"]) for f in fills if f["purpose"] != "ENTRY"]
+            if not times or min(times) < start + timedelta(minutes=11):
+                flags.append(f"EXIT_TIMING_{symbol}")
+            exits.extend(times)
+        if exits:
+            row["first_exit_minute"] = (min(exits) - start) // timedelta(minutes=1)
+
+
 @exact
-def run(commit):
+def run(commit, *, control=False):
     raw = STUDY.read_bytes()
     if sha256(raw).hexdigest() != PIN:
         raise ValueError("Changed SYN-14 registration")
     study = json.loads(raw)
+    registration = study
+    if control:
+        spec = CONTROL.read_bytes()
+        if sha256(spec).hexdigest() != CONTROL_PIN:
+            raise ValueError("Changed SYN-15 registration")
+        registration = json.loads(spec)
+        if registration["parent_sha256"] != PIN:
+            raise ValueError("Unexpected parent study")
+    data = _fixture(study, restore_close=control)
     rows = []
     with TemporaryDirectory() as folder:
         root = Path(folder)
-        feed = FrozenFeed(publish_dataset(root / "feed", _fixture(study)))
+        feed = FrozenFeed(publish_dataset(root / "feed", data))
         for cap, offset in product(study["quantity_caps"], study["venue_adverse_ticks"]):
             scenario = _scenario(feed, commit, study, cap, offset)
             row = dict(cap=cap, offset_ticks=offset)
@@ -168,11 +212,13 @@ def run(commit):
                 row["error"] = "REPLAY_OR_RECONCILIATION_FAILED"
             rows.append(row)
     issues = _compare(rows)
+    if control:
+        _check_control(rows, data.sessions[-1].open_at)
     passed = not issues and not any(row.get("findings") for row in rows)
     result = dict(
-        study=study["study"],
-        registration_sha256=PIN,
-        registration_commit=REGISTRATION,
+        study=registration["study"],
+        registration_sha256=CONTROL_PIN if control else PIN,
+        registration_commit=CONTROL_REGISTRATION if control else REGISTRATION,
         commit=commit,
         manifest=feed.digest,
         mode=study["mode"],
