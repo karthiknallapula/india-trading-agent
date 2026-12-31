@@ -24,7 +24,7 @@ jobs:
     name: Validation (${{ matrix.os }})
 
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 35 }}
 
     strategy:
       fail-fast: false
