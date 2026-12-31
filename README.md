@@ -3049,3 +3049,57 @@ distributions. Most days use a fixed-fill calculation. The simulation omits
 execution uncertainty, serial dependence and changing costs. A positive-day
 probability does not determine expected profit. No real trading inference or
 authorization follows from these controls.
+
+### SYN-13 private experiment history
+
+Use the history runner for recorded synthetic work from a clean checkout.
+A recorded attempt is one complete calibration batch or one read-only audit
+of the retained SYN-3 study. The calibration evidence contains all 4,000
+per-trial win counts in registered seed order. A failed or interrupted
+batch records its disposition, without guessing missing results. The
+standalone calculation commands and test runs remain outside this log.
+
+The first command below is for an **unused history only**. Keep each returned
+head in a separate trusted location before the next attempt. For subsequent
+commands supply the latest saved digest as HEAD_DIGEST. Use a non-sensitive
+operator label. The audit requires the original local evidence.
+
+```sh
+uv run --locked --offline python -m tools.syn13 run SYN12 --first --actor researcher
+uv run --locked --offline python -m tools.syn13 verify --head HEAD_DIGEST
+uv run --locked --offline python -m tools.syn13 run SYN3_AUDIT --head HEAD_DIGEST --actor researcher
+uv run --locked --offline python -m tools.syn13 status
+```
+
+Each attempt starts with an exclusive, flushed STARTED file in ignored
+`runs/syn13/`. Its next file records COMPLETED, REVIEW, FAILED or ABANDONED.
+Each file binds its predecessor, sequence, study pin, actor label, UTC time
+and Git revision. The runner never edits an earlier event. Use one writer.
+An exception exits with code 2. Check status after a failure. It reports
+local structure only. Compare `before_last_attempt` with the previously
+saved checkpoint and investigate any unexpected change before accepting
+a new head. A pending start or REVIEW returns code 1. A successful verify
+confirms history integrity against the supplied head, regardless of past
+failed attempts.
+
+If a process died after recording STARTED, confirm it has stopped before
+using `python -m tools.syn13 abandon --head PENDING_DIGEST --actor reviewer`.
+This appends a recovery disposition. A partial or malformed file blocks
+further work. Preserve the evidence for investigation. Never reset a
+registry to bypass a failure.
+
+For a separate read-only check, supply previously retained SHA-256 digests
+of the opening and completion receipts. This checks their link, the pinned
+completion, the earlier receipts, inputs and exports through SYN-4. It never
+opens a holdout or creates a claim.
+
+```sh
+uv run --locked --offline python -m tools.syn13 verify-holdout --opening OPENING_DIGEST --completion COMPLETION_DIGEST
+```
+
+The audit command derives the opening digest from the pinned completion.
+An anchor saved after the fact cannot prove custody at opening. Local actor
+labels and times are unauthenticated. A party controlling the checkout can
+replace the history and local checkpoints or run elsewhere. An independently
+retained head is necessary to detect rollback or consistent replacement.
+No publication, external custody, strategy selection or trading is enabled.

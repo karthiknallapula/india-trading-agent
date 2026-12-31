@@ -12,7 +12,7 @@ import pytest
 from trading.data.storage import manifest_digest, publish_dataset
 from trading.data.synthetic import generate_session
 from trading.simulation import evaluation as ev
-from trading.simulation import walkforward
+from trading.simulation import history, walkforward
 from trading.simulation.events import canonical
 
 
@@ -228,6 +228,8 @@ def test_fresh_walkforward_to_evaluation(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(ev, "COMPLETE", digest)
         result = ev.evaluate(tmp_path)
+        proof = history.holdout(tmp_path, opening=complete["previous"], completion=digest)
+        assert proof["evaluation_sha256"] == sha256(canonical(result)).hexdigest()
     assert result["status"] == "DESCRIPTIVE_ONLY"
     assert result["source_commit"] == commit
     assert result["trading_authorized"] is False
