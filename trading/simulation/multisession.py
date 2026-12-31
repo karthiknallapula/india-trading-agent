@@ -14,7 +14,7 @@ from pydantic import Field
 
 from trading.data.storage import FrozenFeed, publish_dataset
 from trading.data.synthetic import SESSION, generate_session
-from trading.domain import SourceKind
+from trading.domain import SessionKind, SourceKind
 from trading.domain.common import Model
 
 from .accounting import exact
@@ -68,6 +68,26 @@ def _dated_session(base, day):
     )
 
 
+def _calendar(previous, session):
+    """Declare skipped weekend dates so the scanner can resolve the prior session."""
+    day = previous.trade_date + timedelta(days=1)
+    while day < session.trade_date:
+        if day.weekday() < 5:
+            raise ValueError("Missing synthetic weekday")
+        yield session.model_copy(
+            update=dict(
+                session_id=f"closed-{day}",
+                trade_date=day,
+                kind=SessionKind.NON_TRADING,
+                open_at=None,
+                close_at=None,
+                segments=(),
+            )
+        )
+        day += timedelta(days=1)
+    yield session
+
+
 def _prefixes(plan, *, shocks=True):
     data = generate_session(plan.seed)
     base = data.sessions[-1]
@@ -94,7 +114,11 @@ def _prefixes(plan, *, shocks=True):
             )
             for c in rows
         )
-        data = replace(data, sessions=(*data.sessions, session), candles=(*data.candles, *candles))
+        data = replace(
+            data,
+            sessions=(*data.sessions, *_calendar(data.sessions[-1], session)),
+            candles=(*data.candles, *candles),
+        )
         yield data
 
 
@@ -167,6 +191,8 @@ def _reconcile(report, economic, policy, session):
         cash = -fill.quantity * fill.price - sum(v for _, v in costs)
         pending[event.trade] = (event.order, event.instrument, costs, cash)
         turnover[event.order, side] += value
+    if not trades:
+        raise ValueError("Paired synthetic session produced no fills")
     raw = sum((schedule.cost(side, value) for (_, side), value in turnover.items()), Decimal(0))
     fees, net = fee_sensitivity(gross, raw, policy.fixed, Decimal(1))
     expected = [("FIXED", policy.fixed)] if policy.fixed else []

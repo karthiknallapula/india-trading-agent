@@ -2746,6 +2746,15 @@ Recipe `syn-1-v1` starts with the paired M1 fixture and its eight-minute warm-up
 Each additional fictional weekday repeats the 24-minute session with shifted
 timestamps and a temporary alternating +1 or −1 ALPHA price change during
 minutes 11 through 19 (zero-based). The seed controls the template volumes.
+SYN-8 fixes SYN-F01 by recording Saturday and Sunday as non-trading dates
+in each growing history. Monday can therefore use Friday's screen inputs.
+Weekends do not count toward the replay limit. This fictional calendar makes
+no exchange holiday claims. SYN-2 uses the same calendar. Reconciliation
+rejects zero fills for this paired fixture before publishing a complete
+summary. This requirement does not apply to general trading strategies.
+Discard conclusions from earlier SYN-1 runs spanning a weekend and repeat
+them in a fresh directory with the corrected code.
+
 Each replay sees history through that day only. M1 controls availability within
 the session. Each day starts with 10,000 and a new ledger. Totals sum daily
 results without compounding. These short, repeated fixtures exercise software

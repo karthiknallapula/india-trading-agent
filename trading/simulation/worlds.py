@@ -7,7 +7,6 @@ from pathlib import Path
 from random import Random
 
 from trading.data.synthetic import TICK
-from trading.domain import SessionKind
 
 from .accounting import exact
 from .events import canonical
@@ -17,26 +16,6 @@ from .multisession import Plan, _arguments, _execute, _new_root, _prefixes
 WORLDS = (("W0", 0), ("W1", 80), ("W2", 20))
 MINUTE = timedelta(minutes=1)
 NOISE_BPS = 12
-
-
-def _calendar(previous, session):
-    """Declare skipped weekend dates so the scanner can resolve the prior session."""
-    day = previous.trade_date + timedelta(days=1)
-    while day < session.trade_date:
-        if day.weekday() < 5:
-            raise ValueError("Missing synthetic weekday")
-        yield session.model_copy(
-            update=dict(
-                session_id=f"closed-{day}",
-                trade_date=day,
-                kind=SessionKind.NON_TRADING,
-                open_at=None,
-                close_at=None,
-                segments=(),
-            )
-        )
-        day += timedelta(days=1)
-    yield session
 
 
 @exact
@@ -105,7 +84,7 @@ def _build(plan, world, edge):
             stresses.append(stress)
         data = replace(
             data,
-            sessions=(*data.sessions, *_calendar(data.sessions[-1], session)),
+            sessions=template.sessions,
             candles=(*data.candles, *updated),
         )
         inputs.append(data)

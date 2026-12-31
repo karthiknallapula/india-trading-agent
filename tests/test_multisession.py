@@ -9,6 +9,8 @@ from hashlib import sha256
 import pytest
 
 from trading.data import private_store
+from trading.domain import SessionKind
+from trading.research.scanner import _prior
 from trading.simulation import multisession as syn
 from trading.simulation.events import canonical, parse_line
 
@@ -35,22 +37,46 @@ def test_invalid_plan_creates_nothing(tmp_path, update):
 
 def test_only_growing_history():
     short = list(syn._prefixes(PLAN))
-    extended = list(syn._prefixes(syn.Plan(commit=PLAN.commit, sessions=6)))
+    extended = list(syn._prefixes(syn.Plan(commit=PLAN.commit, sessions=20)))
     assert extended[:2] == short
     for i, data in enumerate(extended):
         session = data.sessions[-1]
-        assert len(data.sessions) == i + 2
+        trading = [s for s in data.sessions if s.kind != SessionKind.NON_TRADING]
+        assert len(trading) == i + 2
+        assert _prior(data.sessions, session) == trading[-2]
         assert session.trade_date.weekday() < 5
         assert max(c.end_at for c in data.candles) == session.close_at
         if i:
             prior = extended[i - 1]
-            assert data.sessions[:-1] == prior.sessions
+            assert data.sessions[: len(prior.sessions)] == prior.sessions
+            skipped = data.sessions[len(prior.sessions) : -1]
+            assert len(skipped) == (2 if session.trade_date.weekday() == 0 else 0)
+            for offset, closed in enumerate(skipped, 1):
+                assert closed.kind == SessionKind.NON_TRADING
+                assert closed.trade_date == prior.sessions[-1].trade_date + timedelta(days=offset)
+                assert not closed.segments
             assert data.candles[:-48] == prior.candles
             for row in data.candles[-48:]:
                 assert row.context.session_id == session.session_id
                 assert (
                     row.context.recorded_at == row.available_at == row.end_at + timedelta(seconds=2)
                 )
+
+
+def test_monday_replays_both_legs_after_weekend(tmp_path):
+    summary = syn.run(tmp_path / "weekend", syn.Plan(commit=PLAN.commit, sessions=5))
+    days = summary["sessions"]
+    assert [d["day"] for d in days] == [
+        "2026-01-06",
+        "2026-01-07",
+        "2026-01-08",
+        "2026-01-09",
+        "2026-01-12",
+    ]
+    for day in days:
+        assert day["metrics"]["fills"] == 4
+        assert day["metrics"]["episodes"] == 2
+    assert summary["totals"]["fills"] == 20
 
 
 def test_failed_day_never_completes_or_resumes(tmp_path, monkeypatch):
@@ -110,6 +136,8 @@ def test_offline_repeat_and_future_shock(tmp_path, monkeypatch):
     feed = syn.FrozenFeed(syn.publish_dataset(tmp_path / "verification", data))
     policy = syn.paired(feed, PLAN.commit).policy
     assert syn._reconcile(report, stream, policy, session) == last["metrics"]
+    with pytest.raises(ValueError, match="produced no fills"):
+        syn._reconcile(dict(report, trades=0, episodes=[]), b"", policy, session)
     fill = next(line for line in stream.splitlines(keepends=True) if b'"kind":"FILL"' in line)
     with pytest.raises(ValueError, match="identity"):
         syn._reconcile(report, stream + fill, policy, session)
