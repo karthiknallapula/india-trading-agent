@@ -1,0 +1,25 @@
+{
+  "study": "syn-12-v1",
+  "mode": "SYNTHETIC_ONLY",
+  "trading_authorized": false,
+  "selection": "NONE",
+  "objective": "Calibrate a one-sided exact binomial test of the probability of positive daily net after costs.",
+  "null": "Independent days with probability of positive daily net at most 1/2. Zero counts as a loss.",
+  "alternative": "Probability above 1/2 under a planted seven additional favorable ticks per leg.",
+  "model": "Daily fixed fills. Short four ALPHA at 100, long four BETA at 150. Independent uniform favorable exit ticks per leg, inclusive. Tick 0.05. Four orders, paired schedule A, no fixed cost, one daily HALF_UP rounding. No slippage or compounding.",
+  "alpha_ticks": [20, 99],
+  "beta_ticks": [20, 100],
+  "worlds": [
+    {"name": "null", "first_seed": 12000000, "shift_ticks": 0},
+    {"name": "planted", "first_seed": 12100000, "shift_ticks": 7}
+  ],
+  "generator": "Python 3.12 random.Random(first_seed + trial index), zero-based. Draw ALPHA then BETA using randint each day.",
+  "days_per_trial": 100,
+  "trials_per_world": 2000,
+  "test_level": "0.05",
+  "decision": "Reject at the smallest win count with exact upper tail at p=1/2 no greater than the test level. One test per trial. No tuning, exclusions or optional stopping.",
+  "reference": "Enumerate every price pair per world. Require null win probability exactly 1/2. Compute exact binomial tail for each world's win probability.",
+  "report": "Rejection counts and rates, exact reference rates, 95% Wilson intervals for simulated rates and per-trial win counts. Monte Carlo uncertainty only.",
+  "calibration": "Require exact null rejection rate at most 0.05, exact planted power at least 0.80 and both observed rates within four binomial Monte Carlo standard errors of their exact rates. Otherwise flag for review and retain all trials.",
+  "limits": "Synthetic method check only. No claim about expected profit, live markets, strategy selection or historical data. No access to the SYN-3 registry."
+}
