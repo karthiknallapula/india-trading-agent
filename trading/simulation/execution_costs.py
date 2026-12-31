@@ -184,6 +184,22 @@ def _check_control(rows, start):
             row["first_exit_minute"] = (min(exits) - start) // timedelta(minutes=1)
 
 
+def _grid(study, data, commit):
+    rows = []
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        feed = FrozenFeed(publish_dataset(root / "feed", data))
+        for cap, offset in product(study["quantity_caps"], study["venue_adverse_ticks"]):
+            scenario = _scenario(feed, commit, study, cap, offset)
+            row = dict(cap=cap, offset_ticks=offset)
+            try:
+                row.update(_replay(root / f"case-{cap}-{offset}", feed, scenario))
+            except ValueError:
+                row["error"] = "REPLAY_OR_RECONCILIATION_FAILED"
+            rows.append(row)
+    return rows, feed.digest
+
+
 @exact
 def run(commit, *, control=False):
     raw = STUDY.read_bytes()
@@ -199,18 +215,7 @@ def run(commit, *, control=False):
         if registration["parent_sha256"] != PIN:
             raise ValueError("Unexpected parent study")
     data = _fixture(study, restore_close=control)
-    rows = []
-    with TemporaryDirectory() as folder:
-        root = Path(folder)
-        feed = FrozenFeed(publish_dataset(root / "feed", data))
-        for cap, offset in product(study["quantity_caps"], study["venue_adverse_ticks"]):
-            scenario = _scenario(feed, commit, study, cap, offset)
-            row = dict(cap=cap, offset_ticks=offset)
-            try:
-                row.update(_replay(root / f"case-{cap}-{offset}", feed, scenario))
-            except ValueError:
-                row["error"] = "REPLAY_OR_RECONCILIATION_FAILED"
-            rows.append(row)
+    rows, manifest = _grid(study, data, commit)
     issues = _compare(rows)
     if control:
         _check_control(rows, data.sessions[-1].open_at)
@@ -220,7 +225,7 @@ def run(commit, *, control=False):
         registration_sha256=CONTROL_PIN if control else PIN,
         registration_commit=CONTROL_REGISTRATION if control else REGISTRATION,
         commit=commit,
-        manifest=feed.digest,
+        manifest=manifest,
         mode=study["mode"],
         trading_authorized=False,
         selection="NONE",

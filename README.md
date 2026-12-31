@@ -3053,7 +3053,7 @@ authorization follows from these controls.
 ### SYN-13 private experiment history
 
 Use the history runner for recorded synthetic work from a clean checkout.
-A recorded attempt is a calibration batch, a SYN-14 or SYN-15 execution study or a
+A recorded attempt is a calibration batch, an execution study (SYN-14 through SYN-16) or a
 read-only audit of the retained SYN-3 study. The calibration evidence contains all 4,000
 per-trial win counts in registered seed order. A failed or interrupted
 batch records its disposition, without guessing missing results. The
@@ -3153,3 +3153,27 @@ cap, possibly split across bars, and no exit fill before minute 11.
 History retains entry order counts, first exit minute and any findings.
 A signal alone does not imply a fill. SYN-14 retains its REVIEW outcome.
 Neither study selects a size or estimates real trading performance.
+
+### SYN-16 matched candle ranges
+
+Registration `studies/syn16.json` at `95de5bc` fixes nine matched pairs.
+Use the last saved SYN-13 checkpoint or use `--first` for an empty history.
+
+```sh
+uv run --locked --offline python -m tools.syn13 run SYN16 --actor researcher --head HEAD_DIGEST
+```
+
+Each case replays both feeds from scratch. The restored feed uses SYN-15.
+The shifted feed replaces only the closes of ALPHA and BETA at minutes
+4 and 5 with the SYN-14 values. Both feeds share the same open, high,
+low, volume and publication times. A mismatch in the input contract
+blocks replay.
+
+The study compares signals before the first changed close becomes
+available, initial fills including partial fills, early close signals,
+first exit fills and distinct filled entry orders. The registered
+prediction is an exit before minute 11 only on shifted closes, with
+filled re-entry only at caps 2 and 4 in that arm. The history retains
+both sets of executions. Disagreements return REVIEW. This tests the
+four closes together in a single fictional session. It cannot establish
+the effect of an individual close or predict market performance.
