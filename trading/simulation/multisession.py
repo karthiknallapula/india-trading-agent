@@ -18,7 +18,7 @@ from trading.domain import SourceKind
 from trading.domain.common import Model
 
 from .accounting import exact
-from .events import Fill, canonical, parse_line
+from .events import Fill, Posting, canonical, parse_line
 from .provenance import GitID
 from .replay import Session, paired
 from .report import session_bars
@@ -99,6 +99,20 @@ def _prefixes(plan, *, shocks=True):
 
 
 @exact
+def fee_sensitivity(gross: Decimal, raw: Decimal, fixed: Decimal, multiplier: Decimal):
+    """Reprice a fixed path. Scale variable costs before the single session rounding."""
+    if (
+        not all(isinstance(x, Decimal) and x.is_finite() for x in (gross, raw, fixed, multiplier))
+        or min(raw, fixed, multiplier) < 0
+    ):
+        raise ValueError("Invalid fee stress inputs")
+    fees = (raw * multiplier).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP, context=Context(prec=80)
+    )
+    return fees, gross - fees - fixed
+
+
+@exact
 def _reconcile(report, economic, policy, session):
     """Reprice filled orders separately from the journal's incremental postings."""
     balance = report["balance"]
@@ -114,6 +128,9 @@ def _reconcile(report, economic, policy, session):
         or any(e["closed"] != 1 for e in episodes)
     ):
         raise ValueError("Unsettled session")
+    schedule = policy.select(session.trade_date, session.open_at)
+    pending = {}
+    charges = []
     trades = set()
     positions = Counter()
     turnover = Counter()
@@ -121,6 +138,22 @@ def _reconcile(report, economic, policy, session):
     for line in economic.splitlines(keepends=True):
         event = parse_line(line)
         fill = event.payload
+        if isinstance(fill, Posting):
+            if event.trade is None:
+                if event.order is not None or event.instrument is not None or len(fill.costs) != 1:
+                    raise ValueError("Invalid session charge")
+                kind, amount = fill.costs[0]
+                if fill.cash != -amount:
+                    raise ValueError("Invalid session cash")
+                charges.append((kind, amount))
+            elif pending.pop(event.trade, None) != (
+                event.order,
+                event.instrument,
+                fill.costs,
+                fill.cash,
+            ):
+                raise ValueError("Fill posting mismatch")
+            continue
         if not isinstance(fill, Fill):
             continue
         if not event.trade or event.trade in trades or not event.order:
@@ -129,11 +162,17 @@ def _reconcile(report, economic, policy, session):
         positions[event.instrument] += fill.quantity
         gross -= fill.quantity * fill.price
         side = "BUY" if fill.quantity > 0 else "SELL"
-        turnover[event.order, side] += abs(fill.quantity) * fill.price
-    schedule = policy.select(session.trade_date, session.open_at)
+        value = abs(fill.quantity) * fill.price
+        costs = schedule.delta(side, value, turnover[event.order, side])
+        cash = -fill.quantity * fill.price - sum(v for _, v in costs)
+        pending[event.trade] = (event.order, event.instrument, costs, cash)
+        turnover[event.order, side] += value
     raw = sum((schedule.cost(side, value) for (_, side), value in turnover.items()), Decimal(0))
-    fees = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP, context=Context(prec=80))
-    net = gross - fees - policy.fixed
+    fees, net = fee_sensitivity(gross, raw, policy.fixed, Decimal(1))
+    expected = [("FIXED", policy.fixed)] if policy.fixed else []
+    expected.append(("ROUNDING", fees - raw))
+    if pending or charges != expected:
+        raise ValueError("Incomplete fill postings or incorrect session charges")
     if (
         any(positions.values())
         or len(trades) != report["trades"]

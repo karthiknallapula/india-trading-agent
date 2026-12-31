@@ -115,6 +115,7 @@ def test_offline_repeat_and_future_shock(tmp_path, monkeypatch):
         syn._reconcile(report, stream + fill, policy, session)
     with pytest.raises(ValueError, match="Unsettled"):
         syn._reconcile(dict(report, open={"syn:ALPHA": 1}), stream, policy, session)
+    _check_posting_corruption(report, stream, policy, session)
     report["balance"]["cash"] += Decimal("0.01")
     with pytest.raises(ValueError, match="reconciliation"):
         syn._reconcile(report, stream, policy, session)
@@ -158,3 +159,25 @@ def test_source_rejected_before_publication(tmp_path):
     with pytest.raises(ValueError, match="synthetic source"):
         syn._day(tmp_path / "bad", replace(data, source=source), PLAN)
     assert not list(tmp_path.iterdir())
+
+
+def _check_posting_corruption(report, stream, policy, session):
+    lines = stream.splitlines(keepends=True)
+    postings = [i for i, line in enumerate(lines) if b'"kind":"POSTING"' in line]
+    for i in (postings[0], postings[-1]):
+        with pytest.raises(ValueError, match="Incomplete fill postings"):
+            syn._reconcile(report, b"".join(lines[:i] + lines[i + 1 :]), policy, session)
+    with pytest.raises(ValueError, match="posting mismatch"):
+        syn._reconcile(report, stream + lines[postings[0]], policy, session)
+
+    # Both the session fee total and total cash remain unchanged.
+    for i, change in zip(postings[:2], (Decimal("0.01"), Decimal("-0.01")), strict=True):
+        event = parse_line(lines[i])
+        post = event.payload
+        (name, amount), *rest = post.costs
+        altered = post.model_copy(
+            update=dict(costs=((name, amount + change), *rest), cash=post.cash - change)
+        )
+        lines[i] = event.model_copy(update={"payload": altered}).line()
+    with pytest.raises(ValueError, match="posting mismatch"):
+        syn._reconcile(report, b"".join(lines), policy, session)

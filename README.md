@@ -2862,3 +2862,43 @@ validation and holdout results. The all-days view is descriptive only.
   failures. SYN-3 registered no hypothesis test, so adjusted values remain
   null. No strategy ranking, statistical significance or trading decision
   follows from the planted outcomes.
+
+## SYN-5 synthetic robustness checks (M1)
+
+Run the property suite and posting regressions with locked dependencies installed.
+
+```sh
+uv run --locked --offline pytest -q tests/test_synthetic_properties.py tests/test_multisession.py --hypothesis-show-statistics
+```
+
+The tests generate fresh seeds from 10,000 through 2³²−1. They need no
+registered study or private data. Hypothesis uses deterministic generation.
+
+- 40 cases check repeatability, unchanged history when adding a session,
+  and availability around minute publication.
+- Three pairs of full M1 replays change every unavailable candle after entry.
+  The economic streams must agree through the cutoff, including decisions,
+  orders and fills. Later gross results must change by the injected amount.
+- 100 cost cases compare partial fills under schedules A and B with an
+  independent rational calculation. Variable charges are multiplied by
+  0, 1, 1.5 and 2 before rounding once per session. Fixed charges stay
+  unchanged. This calculation holds fills fixed and cannot estimate how
+  different costs might change risk checks or execution.
+- 100 inventory cases exercise signed fills, reversals and final liquidation.
+  They check inventory, collateral, cash and realized profit at each step.
+
+The multi-session runner now checks each fill's order, instrument, fee
+components and cash posting against the selected schedule. It also checks
+fixed and rounding postings separately. Equal and opposite fee errors,
+missing postings and duplicates block reconciliation even if totals agree.
+These checks cover the paired synthetic fixture. The original SYN-3
+registration and its consumed holdout remain unchanged.
+
+To repeat the separate fixed-fill sensitivity report, run the following
+from the repository root. It uses seed 32791, fee schedule B and two days
+per world. It compares two fresh runs in temporary directories and emits
+canonical JSON. The commit argument labels the checkout as in SYN-1.
+
+```sh
+uv run --locked --offline python -m tools.check_syn5 --commit "$(git rev-parse HEAD)"
+```
