@@ -1,0 +1,19 @@
+{
+  "study": "syn-14-v1",
+  "mode": "SYNTHETIC_ONLY",
+  "trading_authorized": false,
+  "selection": "NONE",
+  "objective": "Measure realized gross, fees, net and fill changes when the same paired limit orders face different adverse price offsets and size caps.",
+  "seed": 140031,
+  "fees": "A",
+  "quantity_caps": [2, 4, 7],
+  "venue_adverse_ticks": [0, 1, 4],
+  "exit_limit_offset_ticks": 2,
+  "first_entry_volume": 40,
+  "entry_improvement_ticks": 2,
+  "exit_move_ticks": 59,
+  "fixture": "One paired session-v1 template and its warmup. Shift OHLC by two ticks up for ALPHA and down for BETA at minutes 4 and 5. Set minute 4 volume to 40. At minutes 11 through 19 shift OHLC down for ALPHA and up for BETA by 59 ticks. Keep all other prices and volumes unchanged.",
+  "method": "Nine fresh paired RSI replays, daily reset 10000, 10 percent participation. Hold all other limits fixed. Compare each adverse offset to the zero-offset run at its own cap. Report actual quantities, fills, price clamps and gross and net differences. Never deduct a second slippage charge.",
+  "checks": "Require all nine distinct runs to reconcile, same feed, two closed episodes and equal filled entry quantities across offsets at each cap. Require gross not to increase with adverse ticks and at least one partial entry and one clamped fill. Retain failures for review. No parameter selection.",
+  "limits": "Illustrative fictional execution sensitivity only. No real slippage calibration, profitability inference or holdout access."
+}
