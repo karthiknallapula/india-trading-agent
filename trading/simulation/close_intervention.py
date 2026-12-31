@@ -117,8 +117,7 @@ def _compare(base, shifted, start, cutoff):
     return pair
 
 
-@exact
-def run(commit):
+def _feeds():
     spec = _load(STUDY, PIN)
     parent = _load(costs.CONTROL, spec["parent_sha256"])
     study = _load(costs.STUDY, parent["parent_sha256"])
@@ -132,6 +131,12 @@ def run(commit):
         ),
     )
     changes = _verify_pair(base, shifted)
+    return spec, study, base, shifted, changes
+
+
+@exact
+def run(commit):
+    spec, study, base, shifted, changes = _feeds()
     cutoff = min(c["available"] for c in changes)
     left, m1 = costs._grid(study, base, commit)
     right, m2 = costs._grid(study, shifted, commit)

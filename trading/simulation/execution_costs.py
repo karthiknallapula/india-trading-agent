@@ -63,7 +63,7 @@ def _scenario(feed, commit, study, cap, offset):
     return replace(scenario, run=run)
 
 
-def _replay(folder, feed, scenario):
+def _replay(folder, feed, scenario, *, trace=None):
     with closing(Session(folder, feed, scenario)) as replay:
         report = replay.play()
         stream = b"".join(replay.j.stores.lines())
@@ -99,7 +99,7 @@ def _replay(folder, feed, scenario):
             )
         if len(fills) != metrics["fills"]:
             raise ValueError("Missing allocation evidence")
-        return dict(
+        result = dict(
             run_id=report["run_id"],
             experiment=scenario.run.experiment,
             economic_sha256=sha256(stream).hexdigest(),
@@ -110,6 +110,9 @@ def _replay(folder, feed, scenario):
             executions=fills,
             signals=signals,
         )
+        if trace is not None:
+            result["trace"] = trace(replay, result)
+        return result
 
 
 def _path(row):

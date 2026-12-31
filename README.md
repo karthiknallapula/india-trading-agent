@@ -3053,7 +3053,7 @@ authorization follows from these controls.
 ### SYN-13 private experiment history
 
 Use the history runner for recorded synthetic work from a clean checkout.
-A recorded attempt is a calibration batch, an execution study (SYN-14 through SYN-16) or a
+A recorded attempt is a calibration batch, an execution study (SYN-14 through SYN-17) or a
 read-only audit of the retained SYN-3 study. The calibration evidence contains all 4,000
 per-trial win counts in registered seed order. A failed or interrupted
 batch records its disposition, without guessing missing results. The
@@ -3177,3 +3177,29 @@ filled re-entry only at caps 2 and 4 in that arm. The history retains
 both sets of executions. Disagreements return REVIEW. This tests the
 four closes together in a single fictional session. It cannot establish
 the effect of an individual close or predict market performance.
+
+### SYN-17 seven-share re-entry timing
+
+Registration `studies/syn17.json` at `5bd547e` fixes three volumes and
+three adverse price offsets on the SYN-16 shifted feed. Use the saved
+SYN-13 checkpoint or `--first` for an empty history.
+
+```sh
+uv run --locked --offline python -m tools.syn13 run SYN17 --actor researcher --head HEAD_DIGEST
+```
+
+Only minute 4 volume changes on the two fictional symbols. At 10%
+participation, volumes of 40, 69 and 70 allow 4, 6 and 7 shares. Each
+replay links the initial and first post-exit opening signals to risk
+decisions and venue orders. The trace distinguishes rejection, a fill
+and cancellation before a full bar fits. The cancellation fence is
+the latest time available for matching, including on orders that fill
+earlier. The venue requires the entire minute to fit by this fence.
+
+In this fixture, completing the initial order in minute 5 delays the
+first exit and next entry by one minute. The next order becomes working
+before the minute 9 entry cutoff, but its first candidate bar ends at
+minute 10. Cancellation takes effect one second after the cutoff.
+Completing the initial order in minute 4 allows re-entry in minute 8.
+These checks leave strategy, timing and risk rules unchanged. They
+apply only to the synthetic session.
