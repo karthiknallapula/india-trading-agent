@@ -3010,3 +3010,42 @@ quantities, slot use and final accounting. Each replay closes two episodes
 with six fills, zero gross, 23.96 in charges and 9,976.04 in closing cash.
 The flat prices isolate timing and fee attribution. They establish no
 estimate of real execution costs. The registered worlds remain unchanged.
+
+### SYN-12 calibration on noisy synthetic days
+
+The registration in `studies/syn12.json` was committed at `123501a` before
+generation. Run from the project root with the locked Python 3.12 environment.
+
+```sh
+uv run --locked --offline python -m trading.simulation.calibration
+```
+
+The command checks the registration digest, prints JSON with every trial's win
+count in seed order and returns 0 for CALIBRATED or 1 for REVIEW. Trial i uses
+first_seed + i within that world, starting at zero. The study is independent
+of the SYN-3 registry. There is no strategy search or holdout opening.
+
+The primary question is whether the probability of a positive net day exceeds
+one half. The one-sided exact binomial test at 5% rejects on 59 or more wins
+in 100 independent days. Days with zero net count as losses. A day fixes four
+fills at the registered sizes. ALPHA and BETA have independent favorable price
+moves in ticks. The planted world adds seven ticks to each move. Schedule A
+charges and daily rounding apply before the sign test. Two regression cases
+check net against full paired replays at 119 and 120 combined ticks.
+
+Enumerating the 6,480 possible tick pairs in each world gives the reference
+daily win probabilities. Exact binomial tails give the expected rejection
+rates. The registered checks compare simulated rates with those references
+and require adequate planted power. Wilson intervals quantify Monte Carlo
+uncertainty across independent trials only.
+
+| World | Daily win probability | Exact rejection rate | Rejections / 2,000 | Observed rate | Wilson 95% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Null | 1/2 | 4.4313% | 87 | 4.35% | 3.54–5.33% |
+| Planted | 1423/2160 | 93.8609% | 1,898 | 94.90% | 93.85–95.78% |
+
+CALIBRATED refers only to this statistical procedure under the specified
+distributions. Most days use a fixed-fill calculation. The simulation omits
+execution uncertainty, serial dependence and changing costs. A positive-day
+probability does not determine expected profit. No real trading inference or
+authorization follows from these controls.
