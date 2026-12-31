@@ -2925,3 +2925,23 @@ two scans on an already loaded feed. The timing includes tracing overhead.
 It excludes generation, publication and loading. The memory figure excludes
 the existing feed and is not total process memory. These measurements are
 diagnostics without a machine-specific pass threshold.
+
+### SYN-7 full-day synthetic scanner checks
+
+Run `uv run --locked --offline pytest -q tests/test_scanner_full_day.py`.
+The fixture expands the session generator into two fictional 09:15–15:30
+IST sessions with a two-second publication delay. Both CI platforms exercise
+eight instruments. Linux also exercises 256 instruments and 192,000 minutes
+of data. SYN-6 separately checks breadth at 2,048 names over short sessions.
+
+The scanner runs 15 times on the second day, after minutes 2 and 3, every
+30 minutes through minute 360, and after minute 374. Each check verifies all
+ranks against the prior day despite a reversal of volume order, then checks
+the four watched names for warmup, available inputs and exact three-minute
+moving averages. At the close, scanning stops and the last five-minute bar
+of the leading instrument lacks its final input. Two seconds later the
+historical check requires all 75 bars and conservation of that day's volume.
+
+Reported total and slowest scan times exclude fixture creation, verification
+of the stored feed and test assertions. This samples decisions across a day.
+It does not measure every-minute throughput or simulate orders.
