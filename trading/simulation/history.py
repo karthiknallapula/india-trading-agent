@@ -8,12 +8,12 @@ from pydantic import Field
 
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 
-from . import calibration, evaluation, walkforward
+from . import calibration, evaluation, execution_costs, walkforward
 from .events import canonical
 from .walkforward import _append, _digest
 
-Study = Literal["SYN12", "SYN3_AUDIT"]
-PINS = {"SYN12": calibration.PIN, "SYN3_AUDIT": walkforward.PIN}
+Study = Literal["SYN12", "SYN3_AUDIT", "SYN14"]
+PINS = {"SYN12": calibration.PIN, "SYN3_AUDIT": walkforward.PIN, "SYN14": execution_costs.PIN}
 ZERO = "0" * 64
 
 
@@ -59,6 +59,15 @@ def _check(record, start):
         status = "CALIBRATED" if record.state == "COMPLETED" else "REVIEW"
         if result.get("status") != status or result.get("trading_authorized") is not False:
             raise ValueError("Unexpected calibration outcome")
+    elif record.study == "SYN14":
+        status = "RECONCILED" if record.state == "COMPLETED" else "REVIEW"
+        if (
+            result.get("status") != status
+            or result.get("commit") != record.commit
+            or result.get("trading_authorized") is not False
+            or len(result.get("cases", [])) != 9
+        ):
+            raise ValueError("Unexpected execution study outcome")
     elif record.state != "COMPLETED" or result.get("completion") != evaluation.COMPLETE:
         raise ValueError("Unexpected audit outcome")
 
@@ -159,6 +168,9 @@ def attempt(repo, study, expected, actor, commit, clock):
         if study == "SYN12":
             result = calibration.run()
             state = "COMPLETED" if result["status"] == "CALIBRATED" else "REVIEW"
+        elif study == "SYN14":
+            result = execution_costs.run(commit)
+            state = "COMPLETED" if result["status"] == "RECONCILED" else "REVIEW"
         else:
             final = repo / "runs" / "syn3" / walkforward.PIN / "03-complete.json"
             opening = json.loads(evaluation._checked(final, evaluation.COMPLETE))["previous"]

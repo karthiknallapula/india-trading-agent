@@ -3053,8 +3053,8 @@ authorization follows from these controls.
 ### SYN-13 private experiment history
 
 Use the history runner for recorded synthetic work from a clean checkout.
-A recorded attempt is one complete calibration batch or one read-only audit
-of the retained SYN-3 study. The calibration evidence contains all 4,000
+A recorded attempt is a calibration batch, a SYN-14 execution study or a
+read-only audit of the retained SYN-3 study. The calibration evidence contains all 4,000
 per-trial win counts in registered seed order. A failed or interrupted
 batch records its disposition, without guessing missing results. The
 standalone calculation commands and test runs remain outside this log.
@@ -3103,3 +3103,30 @@ labels and times are unauthenticated. A party controlling the checkout can
 replace the history and local checkpoints or run elsewhere. An independently
 retained head is necessary to detect rollback or consistent replacement.
 No publication, external custody, strategy selection or trading is enabled.
+
+### SYN-14 execution cost sensitivity
+
+Registration `studies/syn14.json` at `8a89926` fixes nine fictional cases.
+Use the SYN-13 runner with the last independently saved history head. On a
+new checkout with no history, use `--first` in place of `--head HEAD_DIGEST`.
+
+```sh
+uv run --locked --offline python -m tools.syn13 run SYN14 --actor researcher --head HEAD_DIGEST
+```
+
+The runner publishes one temporary synthetic feed and replays the full
+paired strategy, risk controls, matching and ledger in nine separate sessions.
+Quantity limits of 2, 4 and 7 shares cross adverse venue offsets of 0, 1 and
+4 ticks. Exit limits allow two ticks of offset throughout. Order limits and
+bar ranges can clamp the actual prices. Slippage is reflected in fills and
+is never subtracted a second time. Each comparison uses its own size's
+zero-offset baseline. Entry totals count all entries including re-entry.
+
+The final history event stores the cases in its JSON evidence field, with
+fill details, signal times, charges, reconciliation results and changes from
+baseline. A REVIEW outcome returns 1. Preserve that head for the next run.
+The registered two-episode check fails for the smaller caps because the
+strategy exits and re-enters. The seven-share entries fill across two bars.
+Comparisons across sizes therefore include changes in timing and turnover.
+This is a synthetic execution diagnostic with no parameter selection,
+real-market cost estimate or historical holdout access.
