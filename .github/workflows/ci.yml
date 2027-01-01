@@ -93,7 +93,7 @@ jobs:
         run: >-
           uv run --locked python -m pytest -q -rs --hypothesis-show-statistics --durations=20
           -p tools.ci_partitions --ci-group ${{ matrix.group }}
-          --ci-output "$env:GITHUB_OUTPUT"
+          --rootdir=. --ci-output="$env:GITHUB_OUTPUT"
 
       - name: Run Ruff lint checks
         if: matrix.group == 'all' || matrix.group == 'core'

@@ -72,7 +72,7 @@ def test_windows_step_and_aggregate_contract():
     assert [line.strip() for line in step.splitlines() if line.strip().startswith("if:")] == [
         "if: runner.os == 'Windows'"
     ]
-    assert '--ci-output "$env:GITHUB_OUTPUT"' in step
+    assert '--rootdir=. --ci-output="$env:GITHUB_OUTPUT"' in step
     gate = workflow.split("  windows-validation:", 1)[1]
     for group in ("core", *GROUPS):
         assert f"{group}: ${{{{ steps.windows.outputs.{group} }}}}" in workflow
@@ -92,3 +92,26 @@ def test_windows_step_and_aggregate_contract():
         assert check() == 0
         assert check(EXECUTION="") and check(REPLAY="") and check(CORE="")
         assert check(REPLAY="b" * 64) and check(RESULT="failure")
+
+
+def test_external_step_output_does_not_change_root(tmp_path):
+    output = tmp_path / "step output"
+    output.touch()
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "tools.ci_partitions",
+            "--ci-group",
+            "execution",
+            "--rootdir=.",
+            f"--ci-output={output}",
+            "tests/test_cancel_boundary.py::test_registration_pin",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    assert output.read_text().startswith("execution=")
