@@ -1520,6 +1520,30 @@ These are scanner candidates only. No orders are submitted. This
 exercise leaves ranking, capacity policy and the session-wide recovery
 hold unchanged. It does not measure a provider's subscription behavior.
 
+## M2.5.21 synthetic cumulative volume recovery
+
+Run `uv run --locked --offline python -m trading.simulation.volume_recovery`.
+The rehearsal converts 64 fictional minute volumes across two symbols
+and two sessions into cumulative counters. It checks reconstruction
+against the original candles. Each stream has an explicit opening
+baseline, exact minute boundaries, receipt timestamps and a counter
+epoch that increases on a declared reset. Reconnect alone preserves
+the epoch. These assumptions apply only to the synthetic fixture.
+
+Only readings received by the cutoff count. Identical retransmissions
+count once. A missing or conflicting boundary leaves both adjacent
+increments unknown. A missing opening baseline leaves the first minute
+unknown. Equal totals at successive boundaries imply zero shares.
+A new epoch establishes a baseline without assigning volume across
+the reset. An unexpected decrease or epoch rollback blocks further
+increments until a higher epoch begins. The report withholds the total
+if any boundary remains unresolved. Issue indices start at zero for
+the opening baseline. Each volume array starts with the first minute.
+
+Backfill can repair the affected minutes only as of receipt. This
+offline check neither infers broker counter semantics nor writes candles
+into the historical pilot or trading engine.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
