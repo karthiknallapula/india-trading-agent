@@ -116,7 +116,10 @@ def aggregate_as_of(
         or not any(seg.kind == SegmentKind.CONTINUOUS for seg in session.segments)
     ):
         raise ValueError("Unknown or unavailable continuous session")
-    instrument = instruments_as_of(data.instruments, session.open_at, decision).get(instrument_id)
+    records = (
+        path.instrument_history(instrument_id) if isinstance(path, FrozenFeed) else data.instruments
+    )
+    instrument = instruments_as_of(records, session.open_at, decision).get(instrument_id)
     if instrument is None or instrument.status != InstrumentStatus.ACTIVE:
         raise ValueError("Unknown or unavailable instrument")
     rows = {}

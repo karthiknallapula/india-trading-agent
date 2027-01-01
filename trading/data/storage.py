@@ -5,10 +5,11 @@ import os
 import shutil
 import tempfile
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
+from types import MappingProxyType
 
 import duckdb
 import pyarrow as pa
@@ -269,6 +270,14 @@ def _safe_path(root: Path, relative: str) -> Path:
     return resolved
 
 
+def _by_instrument(records):
+    """Group verified records without selecting revisions or filtering quality."""
+    groups = defaultdict(list)
+    for record in records:
+        groups[record.instrument_id].append(record)
+    return MappingProxyType({key: tuple(rows) for key, rows in groups.items()})
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class FrozenFeed:
     """An immutable in-memory copy of one verified synthetic artifact."""
@@ -276,6 +285,8 @@ class FrozenFeed:
     dataset: SyntheticDataset
     manifest: DatasetManifest
     digest: str
+    _candles: MappingProxyType[str, tuple[Candle, ...]] = field(repr=False, compare=False)
+    _instruments: MappingProxyType[str, tuple[Instrument, ...]] = field(repr=False, compare=False)
 
     def __init__(self, path: Path):
         data, manifest = load_dataset(path)
@@ -285,6 +296,15 @@ class FrozenFeed:
         object.__setattr__(self, "dataset", data)
         object.__setattr__(self, "manifest", manifest)
         object.__setattr__(self, "digest", digest)
+        object.__setattr__(self, "_candles", _by_instrument(data.candles))
+        object.__setattr__(self, "_instruments", _by_instrument(data.instruments))
+
+    def candle_history(self, instrument_id: str) -> tuple[Candle, ...]:
+        """All revisions. Callers must still apply their own visibility cutoff."""
+        return self._candles.get(instrument_id, ())
+
+    def instrument_history(self, instrument_id: str) -> tuple[Instrument, ...]:
+        return self._instruments.get(instrument_id, ())
 
 
 def manifest_digest(path: Path | FrozenFeed):
@@ -381,9 +401,12 @@ def query_as_of(
     if decision_as_of.utcoffset() is None or (start_at and start_at.utcoffset() is None):
         raise ValueError("Query timestamps must be timezone-aware")
     if isinstance(path, FrozenFeed):
+        candles = (
+            path.dataset.candles if instrument_id is None else path.candle_history(instrument_id)
+        )
         return tuple(
             c
-            for c in select_as_of(path.dataset.candles, decision_as_of, instrument_id)
+            for c in select_as_of(candles, decision_as_of, instrument_id)
             if start_at is None or c.start_at >= start_at
         )
     _, manifest = load_dataset(path)

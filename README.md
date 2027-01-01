@@ -1401,6 +1401,29 @@ The offline cap and roster sizes are workload choices. They establish no
 broker limit, market coverage, policy latency guarantee or historical
 acceptance. The benchmark changes no scanner behavior or trading authority.
 
+## M2.5.16 scanner profiling and indexed replay
+
+Profiling the 2,048-name full scan located repeated whole-feed walks in
+snapshot gap detection, candle selection and instrument lookup. After
+manifest verification, each `FrozenFeed` builds read-only per-instrument
+tuples referencing the original records. The index retains all revisions,
+including invalidations and future publications. Each decision still
+applies visibility, latest revision, quality and effective-date checks.
+Only snapshots with missing minutes inspect raw records for gap reasons.
+No feature or eligibility decision is cached between cutoffs.
+
+Index construction adds one pass and extra references at load time.
+The M2.5.15 timer excludes loading. The prior-session screen still spans
+the universe. Disk-backed DuckDB queries remain a separate comparison
+path. Use `python -m tools.scan_capacity` in the locked environment to
+repeat the workload. For profiling, use `python -m cProfile -s tottime
+-m tools.scan_capacity` separately from timing runs.
+
+Regression tests compare serialized scanner reports with DuckDB around
+late publication, revision, invalidation and rewind. The scale test also
+checks how many rows reach the per-name selector, avoiding timing
+thresholds on shared CI machines.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

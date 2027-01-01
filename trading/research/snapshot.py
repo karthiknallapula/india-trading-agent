@@ -228,7 +228,11 @@ def build_snapshot(
     }
     missing = {start for rows in windows.values() for w in rows for start in w.missing}
     known = {}
-    for c in dataset.candles:
+    # Only gaps need the raw history to distinguish unknown from invalidated rows.
+    history = (
+        path.candle_history(instrument_id) if isinstance(path, FrozenFeed) else dataset.candles
+    )
+    for c in history if missing else ():
         if (
             c.instrument_id == instrument_id
             and c.context.session_id == session_id

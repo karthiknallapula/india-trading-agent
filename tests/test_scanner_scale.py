@@ -103,3 +103,30 @@ def test_future_listing_retirement_split_and_volume_cannot_change_screen(tmp_pat
     assert full.watchlist == prefix.watchlist
     assert full.coverage == prefix.coverage
     assert full.tie_groups == prefix.tie_groups
+
+
+def test_index_preserves_lifecycle_and_limits_selector_work(tmp_path, monkeypatch):
+    from trading.data import storage
+
+    feed = FrozenFeed(publish_dataset(tmp_path, _fixture(64)))
+    for key in ("syn:ALPHA", "syn:BETA", "syn:GAMMA", "syn:UNKNOWN"):
+        assert feed.instrument_history(key) == tuple(
+            r for r in feed.dataset.instruments if r.instrument_id == key
+        )
+        assert feed.candle_history(key) == tuple(
+            r for r in feed.dataset.candles if r.instrument_id == key
+        )
+    cutoff = feed.dataset.sessions[2].open_at
+    assert storage.query_as_of(feed, cutoff, "syn:UNKNOWN") == ()
+    assert storage.query_as_of(feed, cutoff) == storage.select_as_of(feed.dataset.candles, cutoff)
+    original = storage.select_as_of
+    visited = []
+
+    def counted(rows, at, instrument_id=None):
+        assert rows is feed.candle_history(instrument_id)
+        visited.append(len(rows))
+        return original(rows, at, instrument_id)
+
+    monkeypatch.setattr(storage, "select_as_of", counted)
+    _scan(feed, 1)
+    assert visited == [32] * 5

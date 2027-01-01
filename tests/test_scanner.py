@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from trading.data.storage import publish_dataset
+from trading.data.storage import FrozenFeed, publish_dataset
 from trading.data.synthetic import generate_session, generate_synthetic
 from trading.domain.reference import Direction
 from trading.research import scanner
@@ -214,3 +214,14 @@ def test_turnover_tie_at_capacity(tmp_path):
     assert full.selected == (A, B) and not full.omitted and not full.split_by_capacity
     assert not inspect(min_volume=801).tie_groups
     assert not inspect(min_turnover=Decimal("120000.01")).watchlist
+
+
+def test_frozen_scan_matches_disk_across_late_revisions(path):
+    """Compare the complete report to the separate DuckDB selector, including rewinds."""
+    feed = FrozenFeed(path)
+    for seconds in (989, 990, 1379, 1380, 3179, 3180, 1379):
+        expected = run(path, day=7, seconds=seconds)
+        actual = run(feed, day=7, seconds=seconds)
+        assert actual.model_dump_json() == expected.model_dump_json()
+        assert actual.coverage == expected.coverage
+        assert [row.candidates for row in actual.rows] == [row.candidates for row in expected.rows]
