@@ -4,57 +4,15 @@ import sys
 import tracemalloc
 from dataclasses import replace
 from datetime import timedelta
-from decimal import Decimal
 from time import perf_counter
 
 import pytest
 
 from trading.data.storage import FrozenFeed, publish_dataset
-from trading.data.synthetic import generate_lifecycle
-from trading.research.scanner import ScanConfig, scan
-from trading.research.snapshot import FeatureSpec
-
-CONFIG = ScanConfig(
-    version="syn6-v1",
-    capacity=7,
-    min_volume=2000,
-    min_turnover=Decimal(500000),
-    min_range_fraction=Decimal(0),
-    specs=(FeatureSpec(minutes=1, name="sma", period=3),),
-)
-
-
-def _key(i):
-    return f"syn:LOAD{i:04d}"
-
-
-def _fixture(size):
-    base = generate_lifecycle()
-    instruments = list(base.instruments)
-    eligibility = list(base.eligibility)
-    candles = list(base.candles)
-    templates = [c for c in base.candles if c.instrument_id == "syn:ALPHA"]
-    first = base.sessions[0].session_id
-    for i in range(size - 2):
-        key = _key(i)
-        fields = dict(instrument_id=key, symbol=f"SYNLOAD{i:04d}")
-        instruments.append(base.instruments[0].model_copy(update=fields))
-        eligibility.append(base.eligibility[0].model_copy(update=dict(instrument_id=key)))
-        for c in templates:
-            # Tied pairs reverse order as groups on the second day.
-            increasing = c.context.session_id == first
-            volume = 1000 + (i // 2 if increasing else size - i // 2)
-            if i < 2:
-                volume = (100, 300)[i]
-            context = c.context.model_copy(update=dict(trace_id=f"load{i}-{c.context.trace_id}"))
-            update = dict(instrument_id=key, volume=volume, context=context)
-            candles.append(c.model_copy(update=update))
-    return replace(
-        base,
-        instruments=tuple(instruments),
-        eligibility=tuple(eligibility),
-        candles=tuple(candles),
-    )
+from trading.research.scanner import scan
+from trading.simulation.scan_load import CONFIG
+from trading.simulation.scan_load import load_key as _key
+from trading.simulation.scan_load import wide_roster as _fixture
 
 
 def _scan(feed, index):

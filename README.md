@@ -1355,6 +1355,52 @@ limits](docs/m2-completion.md#scope-b-rehearsal-results) describe how
 the signed workflow handles missing native data, matching synthetic
 archives, one changed bar and one missing reference minute.
 
+## M2.5.15 synthetic feed capacity benchmark
+
+Run `uv run --locked --offline python -m tools.scan_capacity` from the
+repository root after installing locked dependencies. Allow several minutes.
+The command publishes fictional data in temporary directories and writes a
+single JSON report to stdout. It makes no broker requests.
+
+- Each stage uses the SYN-6 lifecycle fixture with 50, 500 or 2,048 visible
+  names, four short sessions of eight minutes each and a three-minute SMA.
+  The prior screen ranks all but four names. A **simulated** limit of 25
+  reserves the first two slots for one held and one pending name, leaving
+  23 for entry evaluation. A one-slot probe must fail closed.
+- The fourth completed bar in session two arrives after two seconds except
+  for the held name and the highest-ranked candidate, which arrive after
+  twelve. Inspect the same window at +2, +11 and +12 seconds. The held
+  subscription stays reserved even when behind. Bar age measures seconds
+  since the latest visible bar ended. A delayed last bar is an input gap.
+  The scanner's separate stale-snapshot counter measures timestamp mismatch.
+- Each bounded scan is compared with a full-capacity scan at +12 seconds.
+  The reference is retrospective and never informs selection. Counts are
+  per instrument, regardless of direction. Reconcile reference candidates
+  into ready, omitted by capacity and watched but delayed. Count a delayed
+  unwatched name only under capacity. These are feature-ready names, with
+  no strategy signals, orders or profit estimates.
+- `bounded_scan_ms` records 34 cycles of the three checkpoints in order.
+  `latency_ms` gives nearest-rank p50, p95 and p99 across all 102 calls,
+  including the first. Only the scanner call is timed. Fixture publication,
+  freshness auditing and reconciliation are outside the timer. Repeated
+  reports at each checkpoint must agree. The full reference has a single
+  separate timing. CI uses small runs and checks behavior without imposing
+  a host-dependent timing threshold.
+
+### Measuring a future authorized feed
+
+Record the dated eligible roster, machine and software versions, provider
+limits and permitted scope before measuring. Repeat at 50, 500 and actual
+eligible size where authorized. Separate source-to-receipt delay, local scan,
+policy and downstream timings. Measure sustained concurrent subscriptions,
+reserved protection capacity, gaps, retries, throttling, reconnect warm-up,
+volume resets, rotation and missed coverage against a permitted reference.
+Keep unresolved results explicit if full coverage cannot be measured.
+
+The offline cap and roster sizes are workload choices. They establish no
+broker limit, market coverage, policy latency guarantee or historical
+acceptance. The benchmark changes no scanner behavior or trading authority.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
