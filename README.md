@@ -1290,6 +1290,49 @@ The draft rechecks the baseline hash and reads no market archive contents.
   preparation path. PREPARED remains unsigned. Historical acceptance, M3
   and trading remain blocked. Only share the final aggregate JSON.
 
+## M2.5.11 Local provenance and remaining rights
+
+Use the existing M2.5.10 assisted draft, policy and variables. Run only
+on the authorized private PC. This stage reads and hashes the full
+selected archive files and parses their JSON containers for provenance.
+It does not decode the original market payloads, compare candles, request
+new data, sign evidence or decide whether the operator has permission.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment.prepare provenance $reportName
+```
+
+* Type `INSPECT` only when authorized for this local inspection. Enter
+  cancels. For a snapshot obtained directly through `pilot_review fetch`,
+  type `FETCH` to use its local observation just after download as the
+  recorded receipt. For imports or uncertainty type `OBSERVED`. This
+  leaves retrieval for separate evidence. No filesystem times are used.
+* The local diagnostic uses its source batch receipt. History and optional
+  native use their own batch receipts. The tool checks report structure,
+  host, roster, endpoints, declared response hashes against the baseline,
+  interval, chronology and the native archive's history link. It checks the
+  snapshot's expected source and roster. These records cannot prove source
+  authenticity, exchange publication times or legal entitlement.
+* PROVENANCE_DRAFT writes a separate `scope-a-provenance.json` without
+  modifying earlier forms. Only share the aggregate JSON. The summary
+  separates missing receipt evidence from rights gaps. The private path
+  check cannot establish OS access controls, backup practices or permission
+  to store the data.
+* The [Upstox instrument documentation](https://upstox.com/developer/api-documentation/instruments/)
+  reviewed on 1 January 2027 describes downloads and daily refresh.
+  It gives no specific retention or deletion rule for this snapshot.
+  No candle permissions are copied to it or to the local diagnostic.
+  Establish the terms for each use separately.
+* Fill unresolved fields under `rows` in the new file using M2.5.8 formats.
+  Keep populated values and earlier worksheets unchanged. Use
+  `uv run --locked --offline python -m trading.data.pilot_alignment.prepare check-provenance $reportName`
+  to recheck the source records, derived fields, dates and remaining gaps.
+  REVIEW still requires external confirmation of actual rights.
+  Only after that confirmation use
+  `uv run --locked --offline python -m trading.data.pilot_alignment.prepare prepare-provenance $reportName`.
+  Both commands require authorized local inspection again. PREPARED
+  remains unsigned. Historical acceptance, M3 and trading stay blocked.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

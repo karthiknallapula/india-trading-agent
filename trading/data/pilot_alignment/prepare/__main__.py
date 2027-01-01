@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from trading.domain.encoding import canonical_json
 
-from . import run
+from . import provenance, run
 
 
 def _ask(prompt):
@@ -15,7 +15,11 @@ def _ask(prompt):
 
 def main():
     stage, name = sys.argv[1:] if len(sys.argv) == 3 else ("", "")
-    ask = _ask if stage == "assist" and sys.stdin.isatty() and sys.stderr.isatty() else None
+    ask = (
+        _ask
+        if stage in ("assist", *provenance.STAGES) and sys.stdin.isatty() and sys.stderr.isatty()
+        else None
+    )
     result = run(stage, name, datetime.now(UTC), ask=ask)
     print(canonical_json(result).decode(), end="")
     return 2 if result["status"] == "BLOCKED" else 0

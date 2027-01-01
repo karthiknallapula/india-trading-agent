@@ -11,6 +11,7 @@ from ...connectivity import archive
 from .. import approvals as a
 from .. import decision
 from .. import preflight as pf
+from . import provenance
 from . import rights as assistance
 
 FOLDER = "private-preparation"
@@ -159,8 +160,65 @@ def _prepared_selection(selection, report, document):
     return choice, document["rows"]
 
 
-def _rights_stage(stage, selection, report, worksheet, now, result):
+def _reconcile(stage, report, target, document, now, result, ask):
     gaps = result["gaps"]
+    output = target.with_name(provenance.OUTPUT)
+    if stage == "provenance" and (output.exists() or output.is_symlink()):
+        raise FileExistsError
+    issues = assistance.check(document["rows"], now)
+    if any(
+        code in ("POLICY_FIELDS_CHANGED", "TERMS_UNAVAILABLE")
+        for codes in issues.values()
+        for code in codes
+    ):
+        gaps.append("POLICY_PROOF_INVALID")
+        return None
+    if stage == "provenance":
+        method = ask(
+            "Snapshot from pilot_review fetch? Type FETCH if confirmed, "
+            "OBSERVED if imported or uncertain (Enter cancels) > "
+        )
+        if method not in ("FETCH", "OBSERVED"):
+            raise Cancelled
+    else:
+        saved = _load(output)
+        method = saved["method"]
+    try:
+        expected = provenance.reconcile(report, document, now, method)
+        if stage == "provenance":
+            rows = expected["rows"]
+            _write(output, expected)
+        else:
+            rows = provenance.validate(saved, expected)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        OverflowError,
+        RecursionError,
+        AttributeError,
+    ):
+        gaps.append("PROVENANCE_CONFLICT")
+        return None
+    result["timestamp_sources"] = expected["kinds"]
+    return rows
+
+
+def _rights_stage(stage, selection, report, worksheet, now, result, ask):
+    gaps = result["gaps"]
+    if stage in provenance.STAGES:
+        if ask is None:
+            gaps.append("INTERACTIVE_TERMINAL_REQUIRED")
+            return
+        if (
+            ask(
+                "Only if authorized to read all selected local files for provenance, "
+                "type INSPECT (Enter cancels) > "
+            )
+            != "INSPECT"
+        ):
+            raise Cancelled
     original = _load(worksheet)
     if not isinstance(original, dict) or "selected" not in original:
         gaps.append("ASSISTED_SELECTION_REQUIRED")
@@ -201,14 +259,24 @@ def _rights_stage(stage, selection, report, worksheet, now, result):
         ):
             gaps.append("SELECTION_CHANGED")
             return
+        if stage in provenance.STAGES:
+            rows = _reconcile(stage, report, target, document, now, result, ask)
+            if rows is None:
+                return
     result["rights_gaps"] = assistance.check(rows, now)
+    if stage in provenance.STAGES:
+        result["provenance"] = provenance.summary(
+            result.pop("timestamp_sources"), result["rights_gaps"]
+        )
     if result["rights_gaps"]:
         gaps.append("RIGHTS_REQUIRED")
         if stage == "rights":
             result["status"] = "RIGHTS_DRAFT"
-    elif stage == "check-rights":
+        elif stage == "provenance":
+            result["status"] = "PROVENANCE_DRAFT"
+    elif stage in ("check-rights", "check-provenance", "provenance"):
         result["status"] = "REVIEW"
-    elif stage == "prepare-assisted":
+    elif stage in ("prepare-assisted", "prepare-provenance"):
         _finish(report, choice, worksheet, rows, now, gaps)
         if not gaps:
             result["status"] = "PREPARED"
@@ -256,7 +324,7 @@ def run(stage, name, now, *, ask=None):
     gaps = result["gaps"]
     error = "INVALID_REQUEST"
     try:
-        rights_stages = ("rights", "check-rights", "prepare-assisted")
+        rights_stages = ("rights", "check-rights", "prepare-assisted", *provenance.STAGES)
         if stage not in ("draft", "select", "assist", "prepare", *rights_stages):
             raise ValueError
         discovery = pf.inspect(name, now)
@@ -302,7 +370,7 @@ def run(stage, name, now, *, ask=None):
             error = "INVALID_OR_STALE_SELECTION"
             if stage in rights_stages:
                 error = "INVALID_WORKSHEET_OR_FILES"
-                _rights_stage(stage, selection, report, worksheet, now, result)
+                _rights_stage(stage, selection, report, worksheet, now, result, ask)
             elif stage == "prepare":
                 choice, rows = _prepared_selection(selection, report, _load(worksheet))
                 error = "INVALID_RIGHTS_OR_FILES"
