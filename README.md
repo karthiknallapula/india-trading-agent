@@ -1498,6 +1498,28 @@ This models a research disconnect with retained synthetic history. Broker
 outages, live transport behavior and historical data acceptance remain
 outside this rehearsal.
 
+## M2.5.20 partial feed loss during scanner rotation
+
+Run `uv run --locked --offline python -m trading.simulation.scan_rotation`
+to compare two synthetic 16-symbol feeds at eight cutoffs. Both use a
+five-slot watchlist with one held position and one pending order. A
+second pending order temporarily takes the last research slot. The
+rehearsal scripts these reservations and uses the existing scanner.
+
+The delayed feed withholds minute four for both original monitors and
+two research names. The report separates monitor gaps, research gaps
+and capacity omissions. A reserved slot still requires a separate
+freshness check. One healthy candidate stays eligible throughout.
+When the displaced name returns, three newer bars can restore its
+three-minute SMA while RSI(2) still requires the missing observation.
+The final check compares the instant before backfill with its exact
+publication time. Recovered feature values must match the uninterrupted
+control while delayed inputs retain their original publication history.
+
+These are scanner candidates only. No orders are submitted. This
+exercise leaves ranking, capacity policy and the session-wide recovery
+hold unchanged. It does not measure a provider's subscription behavior.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
