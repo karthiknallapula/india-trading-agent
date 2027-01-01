@@ -1333,6 +1333,15 @@ uv run --locked --offline python -m trading.data.pilot_alignment.prepare provena
   Both commands require authorized local inspection again. PREPARED
   remains unsigned. Historical acceptance, M3 and trading stay blocked.
 
+## M2.5.12 Scope A rights review
+
+The [evidence and decision table](docs/scope-a-rights.md) maps the 14
+remaining worksheet requirements to public sources, local account checks
+and questions for Upstox. Private storage of API candles is documented.
+Post-access rights and deletion conditions remain unresolved. Preserve
+the existing worksheets and leave unsupported fields blank. This review
+changes no approval rules or runtime behavior.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
