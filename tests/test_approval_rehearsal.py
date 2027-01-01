@@ -11,12 +11,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_connectivity import AT
 from test_instrument_snapshots import capture, equity
+from test_native_five import payload as five_payload
 from test_pilot_approvals import rights_record
 from test_pilot_decision import DAY, NOW, Synthetic
 from test_pilot_intraday import minute, save, synthetic_manifest
 from test_pilot_reconciliation import LATER, batch
 
-from trading.data import private_store
+from trading.data import native_five, private_store
 from trading.data.analytics_reader import __main__ as reader
 from trading.data.connectivity import __main__ as pilot
 from trading.data.connectivity import archive
@@ -102,7 +103,7 @@ def prepare(plan, report, details, rights):
     return retain(record), index
 
 
-def rehearse(name, history, refs, scope):
+def rehearse(name, history, refs, scope, *, reason="NATIVE_FIVE", missing=0):
     owner = Signer("rehearsal-owner")
     reviewer = Signer("rehearsal-reviewer") if scope == "B" else None
     receipts = {"policy": owner.sign("policy", d.POLICY, NOW - 4 * DAY)}
@@ -135,7 +136,7 @@ def rehearse(name, history, refs, scope):
         # Exercise countersigning a negative case. No independent evidence is claimed.
         repeat = a.review(name, plan.cutoff, history=history, readiness=True, **refs)
         assert repeat == report
-        assert report["intraday_reference"]["matched"] == 9375
+        assert report["intraday_reference"]["matched"] == 9375 - missing
         assert report["intraday_reference"]["independence"] == "SYNTHETIC"
         receipts["reviewer"] = reviewer.sign("reviewer", target, NOW - DAY)
     receipts["owner"] = owner.sign("owner", target, NOW, receipts.get("reviewer"))
@@ -160,7 +161,7 @@ def rehearse(name, history, refs, scope):
 
     initial = assess()
     if reviewer:
-        assert initial.status == "BLOCKED" and initial.reason == "NATIVE_FIVE"
+        assert initial.status == "BLOCKED" and initial.reason == reason
         return {
             "scope_b": initial.status,
             "scope_b_reason": initial.reason,
@@ -192,7 +193,8 @@ def rehearse(name, history, refs, scope):
     }
 
 
-def test_synthetic_approval_lifecycle(monkeypatch):
+@pytest.fixture
+def offline_decision(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("Rehearsal must stay offline and in process")
 
@@ -201,6 +203,11 @@ def test_synthetic_approval_lifecycle(monkeypatch):
     # Observe the real decision function. A rejection before reproduction is not a B test.
     observer = Mock(wraps=d.decide)
     monkeypatch.setattr(d, "decide", observer)
+    return observer
+
+
+def test_synthetic_approval_lifecycle(monkeypatch, offline_decision):
+    observer = offline_decision
     with TemporaryDirectory() as folder, monkeypatch.context() as env:
         root = Path(folder)
         env.setenv("LOCALAPPDATA", folder)
@@ -230,3 +237,63 @@ def test_synthetic_label_alone_blocks_otherwise_complete_b():
     report = Synthetic(True).report
     report["intraday_reference"].update(source_kind="SYNTHETIC", independence="SYNTHETIC")
     assert Synthetic(True, report=report).result().reason == "DIAGNOSTIC"
+
+
+@pytest.mark.parametrize("case", ["matching", "changed_native", "missing_minute"])
+def test_scope_b_native_reproduction(case, monkeypatch, offline_decision):
+    """M2.5.14. Change inputs before freezing so failures reach the actual readers."""
+    changed = int(case == "changed_native")
+    missing = int(case == "missing_minute")
+
+    def change_volume(rows):
+        rows[0][5] += 1
+
+    with TemporaryDirectory() as folder, monkeypatch.context() as env:
+        root = Path(folder)
+        env.setenv("LOCALAPPDATA", folder)
+        snapshot = capture([equity(s, i) for s, i in reader.SAMPLE.items()], AT)
+        body = batch()
+        name = pilot._save(*pilot._batch(body, AT), AT)
+        history = archive.store(body, LATER)
+        received = LATER + DAY
+        reference = native_five.prepare(name, received, history, snapshot)
+        native = native_five.store(
+            five_payload(change_volume if changed else None, after_close_volume=1, spikes=False),
+            reference,
+            received,
+        )
+        rows = [minute(s, day, i) for day in DAYS for s in reader.SAMPLE for i in range(375)]
+        if missing:
+            rows.pop()
+        path, pin = save(root, synthetic_manifest(history), rows)
+        refs = dict(snapshot=snapshot, native=native, intraday=path, intraday_sha256=pin)
+        rehearse(name, history, refs, "B", reason="DIAGNOSTIC", missing=missing)
+
+        offline_decision.assert_called_once()
+        record, report = offline_decision.call_args.args[:2]
+        assert record.plan.scope == "B"
+        assert record.plan.inputs == d.pin_of(a.inventory(name, **refs))
+        cross = report["same_provider"]
+        assert cross["matched"] == 1875 - changed
+        assert cross["mismatched"] == changed and cross["missing"] == 0
+        assert cross["status"] == ("BLOCKED" if changed else "REVIEW")
+        assert cross["after_close_status"] == "REVIEW"
+        assert cross["after_close_windows"] == {"match": 45, "partial_equal": 5}
+        candidate = report["intraday_reference"]
+        assert candidate["source_kind"] == candidate["independence"] == "SYNTHETIC"
+        assert candidate["compared"] == candidate["matched"] == 9375 - missing
+        assert candidate["missing"] == missing and candidate["mismatched"] == 0
+        assert candidate["status"] == ("BLOCKED" if missing else "REVIEW")
+        blockers = set(report["blockers"])
+        assert "NATIVE_FIVE_MISSING" not in blockers
+        assert ("NATIVE_FIVE_CONFLICT" in blockers) == bool(changed)
+        assert ("INTRADAY_REFERENCE_INCOMPLETE" in blockers) == bool(missing)
+        assert "INTRADAY_REFERENCE_CONFLICT" not in blockers
+        assert "DATED_INSTRUMENT_AND_SESSION_COVERAGE" in blockers
+        assert report["alignment"]["checked_prices"] == 0
+        assert report["alignment"]["evidence_gaps"] == {
+            "SESSION_UNVERIFIED": 25,
+            "INSTRUMENT_MISSING": 25,
+            "BASIS_MISSING": 25,
+        }
+    assert not root.exists()

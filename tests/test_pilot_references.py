@@ -206,7 +206,10 @@ def test_sources(tmp_path, bundle, case):
     else:
         src.pop("source_url")
         src.update(kind="SYNTHETIC", generator_id="test", generator_version="1", seed=1)
-    with pytest.raises(ValueError):
+        # Keep calendar provenance consistent to isolate the public-source requirement.
+        for session in bundle["sessions"]:
+            session["provenance"]["source_kind"] = "SYNTHETIC"
+    with pytest.raises(ValueError, match="^Invalid source$" if case == "synthetic" else None):
         check(tmp_path, bundle)
 
 

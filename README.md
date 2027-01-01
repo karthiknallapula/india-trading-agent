@@ -1346,8 +1346,14 @@ changes no approval rules or runtime behavior.
 
 The [M2 completion review](docs/m2-completion.md) maps current checks to
 the remaining source, coverage and watchlist decisions. M2 remains open.
-The next proposed offline test extends the Scope B rehearsal while
-provider evidence is pending.
+
+## M2.5.14 offline Scope B rehearsal
+
+Run `uv run --locked --offline pytest -q tests/test_approval_rehearsal.py`
+with the locked dependencies installed. The [rehearsal results and
+limits](docs/m2-completion.md#scope-b-rehearsal-results) describe how
+the signed workflow handles missing native data, matching synthetic
+archives, one changed bar and one missing reference minute.
 
 ## M2.5.5 historical quality reports
 

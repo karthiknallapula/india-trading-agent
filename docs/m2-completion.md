@@ -53,22 +53,34 @@ a broker subscription limit.
    preregistered study with independently retained trial and holdout records
    and stop, revise or proceed criteria. Synthetic results establish no edge.
 
-## Recommended next work — M2.5.14
+## Scope B rehearsal results
 
-Extend the offline Scope B rehearsal. Today the signed lifecycle reads
-9,375 matching synthetic minutes and stops at `NATIVE_FIVE`. A separate
-test checks the synthetic label using a constructed report. That leaves
-the interaction between these checks untested through the file readers.
+M2.5.14 extends the [signed offline rehearsal](../tests/test_approval_rehearsal.py).
+Each case uses a fresh temporary store, test identities and synthetic
+inputs. The tests change the inputs before freezing the plan, then check
+the report reproduced from the files at the decision boundary.
 
-- Keep the missing-native case. Add a matching native archive and exercise
-  the actual readers and decision function. Assert the reproduced counts
-  and the next unmet evidence requirement.
-- Introduce one changed bar and one missing reference separately. Assert
-  that each blocks the decision for the expected reason. Keep synthetic
-  inputs labelled throughout and issue no real approval.
-- Record any reader that cannot represent the fixture without falsely
-  asserting real provenance. Keep that boundary explicit.
+| Case | Native five-minute matches | Synthetic minute matches | Decision reason and distinguishing evidence |
+| --- | ---: | ---: | --- |
+| Native archive omitted | Unchecked | 9,375 | `NATIVE_FIVE` with missing native evidence |
+| Matching archives | 1,875 | 9,375 | `DIAGNOSTIC` with dated alignment still blocked |
+| One extra share in one regular native bar | 1,874 | 9,375 | `DIAGNOSTIC` with `NATIVE_FIVE_CONFLICT` |
+| One reference minute omitted | 1,875 | 9,374 | `DIAGNOSTIC` with `INTRADAY_REFERENCE_INCOMPLETE` |
 
-This work needs no provider reply, credentials or market data. In parallel,
-design the staged feed measurements and document how a licensed private
-source could be represented without labelling it as a public reference.
+All three native cases keep the same separate after-close comparison
+with 45 complete matches and five partial equalities. The decision reason
+is broad. The tests also inspect the exact counts and findings so that
+a prior failure cannot masquerade as reproduction. In the missing-minute
+case alignment is already blocked before the decision function checks the
+minute counts. Separate [decision tests](../tests/test_pilot_decision.py)
+isolate that rule.
+
+The [dated reference reader](../trading/data/pilot_references/__init__.py)
+requires public evidence and rejects a synthetic calendar. The rehearsal
+leaves dated sessions, instruments and raw basis unresolved on all 25
+instrument days. Zero prices were tick-checked. Synthetic matches count
+as zero independent minutes. Every Scope B case blocks the dataset, M3
+and trading. The positive real-data path remains unverified.
+
+Further offline work can specify staged feed measurements and how to
+represent a licensed private source while preserving its provenance.

@@ -42,7 +42,7 @@ def inputs():
     return b"\n".join(output)
 
 
-def payload(edit=None, *, after_close_volume=999):
+def payload(edit=None, *, after_close_volume=999, spikes=True):
     lines = []
     for n, symbol in enumerate(reader.SAMPLE):
         rows = []
@@ -50,7 +50,7 @@ def payload(edit=None, *, after_close_volume=999):
             opening = datetime.combine(day, OPEN, IST)
             for i in range(0, 375, 5):
                 volume = 2010 + 5 * i
-                if n < 3 and day == DAYS[n] and i in (10, 180):
+                if spikes and n < 3 and day == DAYS[n] and i in (10, 180):
                     volume += 123456 - (401 + i)
                 rows.append([(opening + i * MINUTE).isoformat(), 100, 101, 99, 100, volume, 0])
             for i, v in ((375, 0), (380, after_close_volume)):
