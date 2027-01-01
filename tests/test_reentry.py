@@ -78,3 +78,37 @@ def test_pin(tmp_path, monkeypatch):
     monkeypatch.setattr(reentry, "STUDY", path)
     with pytest.raises(ValueError, match="registration"):
         reentry.run("a" * 40)
+
+
+@pytest.mark.parametrize("outcome", ["HALTED", "TTL_NO_FULL_BAR"])
+def test_split_entry_requires_authorized_cutoff(outcome):
+    symbol = "syn:ALPHA"
+    start = datetime(2026, 1, 6, tzinfo=UTC)
+    veto = outcome == "HALTED"
+    t = dict(
+        initial=dict(at=start, action="OPEN_SHORT", allowed=True, venue=dict(intent="i", filled=7)),
+        exit_minute=7,
+        reentry=dict(
+            allowed=not veto,
+            reason="HALTED" if veto else "AUTHORIZED",
+            venue=None if veto else dict(outcome=outcome),
+        ),
+    )
+    row = dict(
+        run_id="x",
+        volume=40,
+        incidents=[],
+        trace={symbol: t},
+        executions=[
+            dict(
+                symbol=symbol,
+                purpose="ENTRY",
+                order="i",
+                start=(start + i * reentry.MIN).isoformat(),
+                quantity=n,
+            )
+            for i, n in [(4, 4), (5, 3)]
+        ],
+    )
+    reentry._check([row], start)
+    assert row["findings"] == ["REENTRY_syn:ALPHA"]

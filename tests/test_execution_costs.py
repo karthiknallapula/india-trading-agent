@@ -155,3 +155,18 @@ def test_control_pin(tmp_path, monkeypatch):
     monkeypatch.setattr(costs, "CONTROL", edited)
     with pytest.raises(ValueError, match="SYN-15 registration"):
         costs.run("a" * 40, control=True)
+
+
+def test_reconciled_coverage_failure_is_flagged(tmp_path):
+    from dataclasses import replace
+
+    study = json.loads(costs.STUDY.read_bytes())
+    data = costs._fixture(study, restore_close=True)
+    feed = costs.FrozenFeed(costs.publish_dataset(tmp_path / "data", data))
+    base = costs._scenario(feed, "a" * 40, study, 4, 0)
+    late = replace(base, limits=base.limits.model_copy(update={"working_delay_us": 70_000_000}))
+    scenario = replace(late, run=late.run.model_copy(update={"risk_profile": late.profiles()[0]}))
+    row = dict(cap=4, offset_ticks=0, **costs._replay(tmp_path / "ledger", feed, scenario))
+    assert row["incidents"] == ["COVERAGE_FAILURE"]
+    costs._compare([row])
+    assert "UNEXPECTED_INCIDENTS" in row["findings"]

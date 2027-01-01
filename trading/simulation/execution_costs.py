@@ -106,6 +106,7 @@ def _replay(folder, feed, scenario, *, trace=None):
             entries=entries,
             split_entries=sum(n > 1 for n in orders.values()),
             clamped_fills=sum(f["clamped"] for f in fills),
+            incidents=report["incidents"],
             metrics=metrics,
             executions=fills,
             signals=signals,
@@ -113,6 +114,19 @@ def _replay(folder, feed, scenario, *, trace=None):
         if trace is not None:
             result["trace"] = trace(replay, result)
         return result
+
+
+def _incident_flags(row):
+    # Retrospective audit check. These fixtures expect no execution incidents.
+    return [] if row.get("incidents") == [] else ["UNEXPECTED_INCIDENTS"]
+
+
+def _entry_total(row, symbol):
+    return sum(
+        f["quantity"]
+        for f in row["executions"]
+        if f["purpose"] == "ENTRY" and f["symbol"] == symbol
+    )
 
 
 def _path(row):
@@ -137,7 +151,7 @@ def _compare(rows):
     baseline = {}
     previous = {}
     for row in complete:
-        flags = row["findings"] = []
+        flags = row["findings"] = _incident_flags(row)
         cap = row["cap"]
         metrics = row["metrics"]
         if metrics["episodes"] != 2:

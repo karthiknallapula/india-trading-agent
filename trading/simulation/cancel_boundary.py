@@ -131,7 +131,10 @@ def run(commit):
                 except ValueError:
                     row["findings"].append("REPLAY_OR_TRACE_FAILED")
                 else:
+                    row["findings"].extend(costs._incident_flags(row))
                     for symbol in costs.SYMBOLS:
+                        if costs._entry_total(row, symbol) != (4 if delta < 0 else 7):
+                            row["findings"].append(f"{symbol}:ENTRY_TOTAL")
                         flags = _check(row["trace"][symbol], start, delta)
                         row["findings"].extend(f"{symbol}:{flag}" for flag in flags)
                 rows.append(row)

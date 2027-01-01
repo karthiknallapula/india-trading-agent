@@ -111,6 +111,19 @@ def _trace(replay, result):
     return trace
 
 
+def _expected_reentry(venue, split):
+    if not split:
+        return venue["filled"] == 7 and venue["outcome"] == "FILLED"
+    return (
+        venue["outcome"] == "CUTOFF_NO_FULL_BAR"
+        and venue["sealed"]
+        and venue["filled"] == 0
+        and venue["eligible_bar"] is None
+        and venue["first_bar"] == venue["entry_cutoff"]
+        and venue["working"] < venue["entry_cutoff"] < venue["ttl_deadline"]
+    )
+
+
 def _check(rows, start):
     issues = []
     first = {}
@@ -119,7 +132,7 @@ def _check(rows, start):
     for row in rows:
         if "trace" not in row:
             continue
-        flags = row["findings"] = []
+        flags = row["findings"] = costs._incident_flags(row)
         n = row["volume"] // 10
         split = n < 7
         for symbol, t in row["trace"].items():
@@ -144,13 +157,8 @@ def _check(rows, start):
                 expected.append((venue["intent"], 8, 7))
             if fills != expected or t["exit_minute"] != (7 if split else 6):
                 flags.append(f"TIMING_{symbol}")
-            missed = (not b["allowed"] and b["reason"] and venue is None) or (
-                b["allowed"]
-                and venue
-                and venue["outcome"] in ("CUTOFF_NO_FULL_BAR", "TTL_NO_FULL_BAR")
-            )
-            filled = b["allowed"] and venue and venue["filled"] == 7
-            if not (missed if split else filled):
+            authorized = b["allowed"] and b["reason"] == "AUTHORIZED" and venue is not None
+            if not authorized or not _expected_reentry(venue, split):
                 flags.append(f"REENTRY_{symbol}")
     return issues
 

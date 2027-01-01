@@ -88,3 +88,42 @@ def test_partial_entries_and_deadline_recovery(tmp_path, block_exit):
                 5: 2,
                 (17 if block_exit else 15): 4,
             }
+
+
+def test_partial_deadline_exits_keep_remaining_order_after_retry_budget(tmp_path):
+    data = generate_session()
+    start = data.sessions[-1].open_at
+    candles = tuple(
+        c.model_copy(update={"volume": 10}) if c.start_at >= start + 14 * MINUTE else c
+        for c in data.candles
+    )
+    feed = FrozenFeed(publish_dataset(tmp_path / "data", replace(data, candles=candles)))
+    scenario = paired(feed, "a" * 40)
+    with closing(Session(tmp_path / "ledger", feed, scenario)) as session:
+        j = session.j
+        while (at := session.next_at()) is not None:
+            session.step(at)
+            for symbol in POSITIONS:
+                reserved = sum(
+                    row["reserved"] for row, o in j.orders(symbol) if o.purpose != "ENTRY"
+                )
+                assert 0 <= reserved <= abs(j.position(symbol))
+        report = session.play()
+        metrics = _reconcile(report, b"".join(j.stores.lines()), scenario.policy, session.session)
+        assert report["result"] == "COMPLETE" and not report["open"]
+        assert metrics["fills"] == 10 and metrics["episodes"] == 2
+        assert report["incidents"] == ["EXIT_BUDGET_EXHAUSTED", "EXIT_PREFLIGHT_FAILED"]
+        for symbol in POSITIONS:
+            assert j.position(symbol) == 0
+            orders = j.venue.db.execute(
+                """SELECT json_extract(body,'$.quantity'),filled,sealed
+                FROM orders WHERE json_extract(body,'$.instrument_id')=?
+                AND json_extract(body,'$.purpose')='REDUCE' ORDER BY seq""",
+                (symbol,),
+            )
+            assert list(map(tuple, orders)) == [(4, 1, 1), (3, 1, 1), (2, 2, 1)]
+            incidents = j.db.execute(
+                "SELECT kind FROM observed WHERE instrument=? AND kind!='SLOT' ORDER BY kind",
+                (symbol,),
+            )
+            assert [r[0] for r in incidents] == report["incidents"]

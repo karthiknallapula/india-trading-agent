@@ -3228,3 +3228,34 @@ Bar evaluation occurs two seconds after the bar ends. This later
 evaluation must preserve eligible fills without creating duplicates.
 Only synthetic study lifetimes change. This exercise establishes no
 broker-specific cancellation guarantee.
+
+### SYN maintenance after independent review
+
+These are retrospective checks added after SYN-18. Keep the seven original
+attempts and the consumed SYN-3 holdout intact. SYN-14 remains REVIEW.
+The release adds regression coverage without changing trading rules,
+simulation settings or registered predictions.
+
+* The partial-exit regression limits fills to one share per minute after
+  the deadline. Each side submits reductions of 4, 3 and 2 shares. The
+  last order continues working after the replacement budget runs out.
+  Both positions flatten. The expected incidents are EXIT_BUDGET_EXHAUSTED
+  and EXIT_PREFLIGHT_FAILED on each instrument. COMPLETE describes the
+  final accounts and can coexist with execution incidents.
+* New SYN-14 through SYN-18 execution results retain incident names and
+  require an empty list for these fixtures. Missing or unexpected incident
+  evidence triggers review. SYN-16 and SYN-18 also check total entry shares
+  across orders. SYN-17 requires authorization and a cutoff preventing
+  a complete bar for the split-entry cases.
+* If the local clock goes backwards at finalization, the history records
+  the observed time in `observed_at` and uses the start time for ordering.
+  The summary reports `clock_corrections`. A backward start still blocks.
+  Never abandon an active writer. If abandonment wins a race, the writer
+  fails and saves its conflicting outcome under
+  `runs/syn13-conflicts/<start-digest>.json` for manual inspection.
+  This file is outside the verified history. Keep it private.
+* Each Windows job checks finished pytest IDs, including skips, against
+  its assigned collection. Only successful runs emit the digest of the
+  complete test-to-group mapping. The aggregate requires three matching
+  nonempty digests and a successful matrix. Missing, skipped or mismatched
+  jobs cannot satisfy the gate.

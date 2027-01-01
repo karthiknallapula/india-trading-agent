@@ -39,6 +39,8 @@ class Record(Model):
     actor: Identifier
     at: UtcTimestamp
     commit: Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
+    # Only present on a terminal event if the local clock regressed.
+    observed_at: UtcTimestamp | None = Field(default=None, exclude_if=lambda v: v is None)
     study: Study
     registration: Sha256
     state: Literal["STARTED", "COMPLETED", "REVIEW", "FAILED", "ABANDONED"]
@@ -48,6 +50,10 @@ class Record(Model):
 
 
 def _check(record, start):
+    if record.observed_at is not None and (
+        start is None or record.at != start.at or record.observed_at >= record.at
+    ):
+        raise ValueError("Invalid clock correction")
     if record.registration != PINS[record.study]:
         raise ValueError("Wrong registration")
     if start is None:
@@ -131,13 +137,24 @@ def _store(root, records, head, actor, commit, clock, study, state, **fields):
         state=state,
         **fields,
     )
-    _check(record, records[-1] if len(records) % 2 else None)
     if records and record.at < records[-1].at:
-        raise ValueError("Clock moved backwards")
+        if state == "STARTED":
+            raise ValueError("Clock moved backwards")
+        record = record.model_copy(update={"observed_at": record.at, "at": records[-1].at})
+    _check(record, records[-1] if len(records) % 2 else None)
     if number == 1:
         root.mkdir(parents=True, exist_ok=False)
     # Exclusive file creation arbitrates competing writers at the same sequence.
-    return _append(root / f"{number:08d}.json", record.model_dump())
+    try:
+        return _append(root / f"{number:08d}.json", record.model_dump())
+    except FileExistsError:
+        if record.evidence is not None:
+            # Concurrent abandonment won. Keep the losing outcome outside the chain.
+            recovery = root.parent / "syn13-conflicts"
+            _local(recovery)
+            recovery.mkdir(exist_ok=True)
+            _append(recovery / f"{head}.json", record.model_dump())
+        raise
 
 
 def holdout(repo, *, opening, completion):
@@ -246,4 +263,5 @@ def summary(root, expected=None):
         last_state=records[-1].state,
         before_last_attempt=records[-1 if len(records) % 2 else -2].previous,
         pending=bool(len(records) % 2),
+        clock_corrections=sum(r.observed_at is not None for r in records),
     )

@@ -69,3 +69,33 @@ def test_failed_replays_retained(monkeypatch):
     result = study.run("a" * 40)
     assert result["status"] == "REVIEW"
     assert all(p["findings"] == ["INCOMPLETE_PAIR"] for p in result["cases"])
+
+
+def test_partial_second_entry_fails_total_check():
+    start = datetime(2026, 1, 6, tzinfo=UTC)
+
+    def row(second):
+        return dict(
+            cap=4,
+            offset_ticks=0,
+            incidents=[],
+            metrics=dict(episodes=4 if second else 2),
+            signals=[],
+            executions=[
+                dict(
+                    symbol=s,
+                    purpose="ENTRY",
+                    quantity=q,
+                    start=start.isoformat(),
+                    side="BUY",
+                    price="10",
+                    order=str(i),
+                )
+                for s in costs.SYMBOLS
+                for i, q in enumerate([4, 1] if second else [4])
+            ],
+        )
+
+    pair = study._compare(row(False), row(True), start, start)
+    assert "ENTRY_TOTAL_syn:ALPHA" in pair["findings"]
+    assert "ENTRY_COUNT_syn:ALPHA" not in pair["findings"]

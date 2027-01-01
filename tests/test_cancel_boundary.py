@@ -67,3 +67,23 @@ def test_replay_failure_retained(monkeypatch):
     result = study.run("a" * 40)
     assert result["status"] == "REVIEW" and len(result["cases"]) == 9
     assert all(r["findings"] == ["REPLAY_OR_TRACE_FAILED"] for r in result["cases"])
+
+
+def test_extra_entry_is_flagged(monkeypatch):
+    def extra(*args, **kwargs):
+        return dict(
+            run_id=str(args[0]),
+            incidents=[],
+            trace=dict.fromkeys(study.costs.SYMBOLS),
+            executions=[
+                dict(symbol=s, purpose="ENTRY", quantity=n)
+                for s in study.costs.SYMBOLS
+                for n in (7, 3)
+            ],
+        )
+
+    monkeypatch.setattr(study.costs, "_replay", extra)
+    monkeypatch.setattr(study, "_check", lambda *args: [])
+    result = study.run("a" * 40)
+    assert result["status"] == "REVIEW"
+    assert all("syn:ALPHA:ENTRY_TOTAL" in row["findings"] for row in result["cases"])

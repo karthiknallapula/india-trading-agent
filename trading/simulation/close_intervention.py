@@ -89,6 +89,8 @@ def _compare(base, shifted, start, cutoff):
     if "metrics" not in base or "metrics" not in shifted:
         flags.append("INCOMPLETE_PAIR")
         return pair
+    for arm, row in (("RESTORED", base), ("SHIFTED", shifted)):
+        flags.extend(f"{arm}_{flag}" for flag in costs._incident_flags(row))
     if base["metrics"]["episodes"] != 2 or shifted["metrics"]["episodes"] != (4 if repeat else 2):
         flags.append("EPISODES")
     for symbol in costs.SYMBOLS:
@@ -98,6 +100,10 @@ def _compare(base, shifted, start, cutoff):
             flags.append(f"PRIOR_SIGNALS_{symbol}")
         if a["initial"] != b["initial"] or sum(f[2] for f in a["initial"]) != cap:
             flags.append(f"INITIAL_ENTRY_{symbol}")
+        if costs._entry_total(base, symbol) != cap or costs._entry_total(shifted, symbol) != cap * (
+            1 + repeat
+        ):
+            flags.append(f"ENTRY_TOTAL_{symbol}")
         if a["orders"] != 1 or b["orders"] != 1 + repeat:
             flags.append(f"ENTRY_COUNT_{symbol}")
         if (

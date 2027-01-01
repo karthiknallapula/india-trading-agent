@@ -178,3 +178,75 @@ def test_reject_bad_actor_and_redirect(tmp_path):
     with pytest.raises(ValueError, match="Redirected"):
         run(tmp_path)
     assert not list(target.iterdir())
+
+
+def test_clock_rollback_preserves_review(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    monkeypatch.setattr(h.calibration, "_trial", lambda *args: 100)
+    earlier = NOW - timedelta(seconds=1)
+    ticks = iter([NOW, earlier])
+    head = h.attempt(tmp_path, "SYN12", h.ZERO, ACTOR, COMMIT, lambda: next(ticks))
+    root = tmp_path / "runs/syn13"
+    records, _ = h.read(root, head)
+    assert records[-1].state == "REVIEW" and records[-1].at == NOW
+    assert records[-1].observed_at == earlier
+    assert json.loads(records[-1].evidence)["worlds"]["null"]["wins_by_trial"] == [100] * 2000
+    assert h.summary(root, head)["clock_corrections"] == 1
+    with pytest.raises(ValueError, match="Clock moved backwards"):
+        h.attempt(tmp_path, "SYN12", head, ACTOR, COMMIT, lambda: earlier)
+
+
+def test_abandon_race_preserves_unlinked_result(tmp_path, monkeypatch):
+    root = tmp_path / "runs/syn13"
+
+    def race():
+        h.abandon(root, h.summary(root)["head"], "reviewer", COMMIT, clock)
+        return dict(status="REVIEW", registration_sha256=h.PINS["SYN12"], trading_authorized=False)
+
+    monkeypatch.setattr(h.calibration, "run", race)
+    with pytest.raises(FileExistsError):
+        run(tmp_path)
+    records, _ = h.read(root)
+    assert records[-1].state == "ABANDONED"
+    path = root.parent / "syn13-conflicts" / (records[-1].previous + ".json")
+    saved = h.Record.model_validate_json(path.read_bytes())
+    assert (
+        saved.previous == records[-1].previous and json.loads(saved.evidence)["status"] == "REVIEW"
+    )
+
+
+def test_syn13_cli_requires_clean_checkout(tmp_path):
+    import runpy
+    import subprocess
+    from pathlib import Path
+
+    commit = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/syn13.py"))["_commit"]
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init")
+    source = tmp_path / "source.py"
+    source.write_text("pass\n")
+    git("add", source.name)
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    assert commit(tmp_path) == git("rev-parse", "HEAD").decode().strip()
+    extra = tmp_path / "new.py"
+    extra.touch()
+    with pytest.raises(ValueError, match="clean checkout"):
+        commit(tmp_path)
+    extra.unlink()
+    source.write_text("changed\n")
+    with pytest.raises(ValueError, match="clean checkout"):
+        commit(tmp_path)

@@ -26,6 +26,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 35 }}
 
+    outputs:
+      core: ${{ steps.windows.outputs.core }}
+      execution: ${{ steps.windows.outputs.execution }}
+      replay: ${{ steps.windows.outputs.replay }}
+
     strategy:
       fail-fast: false
       matrix:
@@ -83,10 +88,12 @@ jobs:
         run: uv run --locked python -m pytest -q -rs --hypothesis-show-statistics --durations=20
 
       - name: Run Windows tests (${{ matrix.group }})
+        id: windows
         if: runner.os == 'Windows'
         run: >-
           uv run --locked python -m pytest -q -rs --hypothesis-show-statistics --durations=20
           -p tools.ci_partitions --ci-group ${{ matrix.group }}
+          --ci-output "$env:GITHUB_OUTPUT"
 
       - name: Run Ruff lint checks
         if: matrix.group == 'all' || matrix.group == 'core'
@@ -125,4 +132,14 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require successful validation matrix
-        run: test "${{ needs.validation.result }}" = success
+        env:
+          RESULT: ${{ needs.validation.result }}
+          CORE: ${{ needs.validation.outputs.core }}
+          EXECUTION: ${{ needs.validation.outputs.execution }}
+          REPLAY: ${{ needs.validation.outputs.replay }}
+        shell: bash
+        run: |
+          test "$RESULT" = success
+          [[ "$CORE" =~ ^[0-9a-f]{64}$ ]]
+          test "$EXECUTION" = "$CORE"
+          test "$REPLAY" = "$CORE"
