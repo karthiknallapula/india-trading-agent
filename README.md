@@ -1544,6 +1544,28 @@ Backfill can repair the affected minutes only as of receipt. This
 offline check neither infers broker counter semantics nor writes candles
 into the historical pilot or trading engine.
 
+## M2.5.22 volume recovery and scanner eligibility
+
+Run `uv run --locked --offline python -m trading.simulation.volume_scan`.
+The rehearsal uses M2.5.21 cumulative counters and synthetic prices to
+rebuild ALPHA candles in a temporary dataset. It compares seven scans
+against an uninterrupted feed. BETA stays unchanged. Both the session
+VWAP proxy and the current volume divided by the prior three minutes'
+mean are required for this two-symbol screen.
+
+Delaying the fifth boundary hides minute five and minute six. The ratio
+recovers at minute ten plus two seconds, when minutes seven through ten
+are available. The VWAP proxy still needs the full session. ALPHA only
+regains eligibility at minute ten plus twelve seconds, when backfill
+publishes both missing candles. Earlier scans cannot use that backfill.
+
+Tests also cover a permanent gap, a declared reset, duplicate receipts,
+late conflicts and real zero increments in the fixture. Conflicts mark
+previously usable candles incomplete as of receipt. A zero numerator
+with a positive baseline gives a valid zero ratio. An all-zero baseline
+blocks the ratio. The exercise changes no live adapter, trading rule or
+historical acceptance decision.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
