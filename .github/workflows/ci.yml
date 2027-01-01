@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   validation:
-    name: Validation (${{ matrix.os }})
+    name: Validation (${{ matrix.label }})
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 35 }}
@@ -29,9 +29,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - windows-latest
+        include:
+          - os: ubuntu-latest
+            label: ubuntu-latest
+            group: all
+          - os: windows-latest
+            label: windows-core
+            group: core
+          - os: windows-latest
+            label: windows-execution
+            group: execution
+          - os: windows-latest
+            label: windows-replay
+            group: replay
 
     steps:
       - name: Checkout repository
@@ -69,15 +79,25 @@ jobs:
         run: uv run --locked python -c "from trading.data.pilot_alignment.decision import source_digest; print('ITA_CODE_DIGEST=' + source_digest())"
 
       - name: Run automated tests
-        run: uv run --locked pytest -q -rs --hypothesis-show-statistics
+        if: matrix.group == 'all'
+        run: uv run --locked python -m pytest -q -rs --hypothesis-show-statistics --durations=20
+
+      - name: Run Windows tests (${{ matrix.group }})
+        if: runner.os == 'Windows'
+        run: >-
+          uv run --locked python -m pytest -q -rs --hypothesis-show-statistics --durations=20
+          -p tools.ci_partitions --ci-group ${{ matrix.group }}
 
       - name: Run Ruff lint checks
+        if: matrix.group == 'all' || matrix.group == 'core'
         run: uv run --locked ruff check .
 
       - name: Check formatting
+        if: matrix.group == 'all' || matrix.group == 'core'
         run: uv run --locked ruff format --check .
 
       - name: Run SQLite restart simulation
+        if: matrix.group == 'all' || matrix.group == 'core'
         run: uv run --locked python -m trading.simulation.demo --root runs/ci-restart
 
       - name: Verify two fresh synthetic exports
@@ -95,3 +115,14 @@ jobs:
             done
           done
           test -z "$(git status --porcelain)"
+
+  # Preserve the existing required check. Any failed or cancelled leg blocks it.
+  windows-validation:
+    name: Validation (windows-latest)
+    needs: validation
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require successful validation matrix
+        run: test "${{ needs.validation.result }}" = success
