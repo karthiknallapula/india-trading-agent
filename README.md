@@ -1566,6 +1566,29 @@ with a positive baseline gives a valid zero ratio. An all-zero baseline
 blocks the ratio. The exercise changes no live adapter, trading rule or
 historical acceptance decision.
 
+## M2.5.23 volume changes between signal and activation
+
+Run `uv run --locked --offline python -m trading.simulation.volume_activation $(git rev-parse HEAD)`
+from the checkout. The command uses the supplied commit as a label and
+temporary synthetic datasets. The rehearsal adds the M2.5.22 required
+volume ratio and session VWAP proxy to the paired RSI and ATR screen.
+It leaves the default strategy and order policy unchanged.
+
+Both symbols queue at four minutes plus two seconds. The simulator
+checks authorization one second later. The control and identical repeat
+authorize both entries. A conflicting ALPHA counter received one
+microsecond before or exactly at activation blocks only ALPHA. All five
+cases must retain the same original decision keys. Additional tests
+cover restart with queued decisions, a conflict at signal creation and
+a complete volume correction that changes evidence without a gap.
+
+**Open risk after authorization.** A conflict one microsecond later
+cannot change the previous verdict. In this fixture the working entry
+also fills. The replay does not cancel an existing entry solely because
+of a subsequent counter conflict. This observation documents current
+behavior and leaves the cancellation policy open for review. A flat
+session at completion does not establish that the fill was desirable.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
