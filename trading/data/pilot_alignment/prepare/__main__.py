@@ -8,9 +8,15 @@ from trading.domain.encoding import canonical_json
 from . import run
 
 
+def _ask(prompt):
+    print(prompt, file=sys.stderr, end="", flush=True)
+    return input().strip()
+
+
 def main():
     stage, name = sys.argv[1:] if len(sys.argv) == 3 else ("", "")
-    result = run(stage, name, datetime.now(UTC))
+    ask = _ask if stage == "assist" and sys.stdin.isatty() and sys.stderr.isatty() else None
+    result = run(stage, name, datetime.now(UTC), ask=ask)
     print(canonical_json(result).decode(), end="")
     return 2 if result["status"] == "BLOCKED" else 0
 

@@ -67,7 +67,8 @@ def select(root, pins):
 
 def fill(root):
     path = root / "scope-a-rights.json"
-    rows = p._load(path)
+    document = p._load(path)
+    rows = document.get("rows", document)
     for row in rows.values():
         row.update(
             provider="fixture",
@@ -86,7 +87,7 @@ def fill(root):
         retention_clause="Section 2, indefinite",
         deletion_conditions="Delete on revocation",
     )
-    path.write_bytes(canonical_json(rows))
+    path.write_bytes(canonical_json(document))
     return path, rows
 
 
@@ -166,3 +167,97 @@ def test_stale_selection(store):
     root, pins = store
     assert select(root, pins | {"history": "a" * 64})["status"] == "BLOCKED"
     assert not (root / "scope-a-rights.json").exists()
+
+
+def assist(*answers):
+    replies = iter(answers)
+    return p.run("assist", NAME, NOW, ask=lambda prompt: next(replies))
+
+
+@pytest.mark.parametrize("native", ["1", "OMIT"])
+def test_assisted_roundtrip(store, native, monkeypatch):
+    root, pins = store
+    second = private_store.publish(b"second", *pf.STORES["history"])
+    p.run("draft", NAME, NOW)
+    draft = root / "scope-a-selection.json"
+    original = draft.read_bytes()
+    index = p._load(draft)["candidates"]["history"].index(second) + 1
+    with monkeypatch.context() as guard:
+        guard.setattr(private_store, "read", lambda *args: pytest.fail("archive read"))
+        result = assist(str(index), "1", native, "SELECT")
+    assert result["status"] == "SELECTED" and result["gaps"] == ["RIGHTS_REQUIRED"]
+    assert not result["signed"] and result["historical_acceptance"] == "BLOCKED"
+    assert draft.read_bytes() == original
+    assert assist()["gaps"] == ["OUTPUT_EXISTS"]
+    _, rows = fill(root)
+    assert rows["history"]["input_pin"] == second
+    assert rows["snapshot"]["input_pin"] == pins["snapshot"]
+    assert ("native" in rows) == (native == "1")
+    assert p.run("prepare", NAME, NOW)["status"] == "PREPARED"
+    check = pf.Pins.model_validate_json((root / "scope-a-pins.json").read_bytes())
+    assert pf.inspect(NAME, NOW, check)["selected_bytes_verified"]
+
+
+@pytest.mark.parametrize(
+    "answers", [("",), ("0",), ("2",), ("1", "OMIT"), ("1", "1", ""), ("1", "1", "1", "yes")]
+)
+def test_no_assisted_defaults(store, monkeypatch, answers):
+    root, _ = store
+    p.run("draft", NAME, NOW)
+    monkeypatch.setattr(a, "_file_pin", lambda *args: pytest.fail("baseline opened"))
+    assert assist(*answers)["gaps"] == ["SELECTION_CANCELLED"]
+    assert not (root / "scope-a-rights.json").exists()
+
+
+@pytest.mark.parametrize("change", ["new", "modified", "edited", "removed"])
+def test_assist_rechecks_before_writing(store, change):
+    root, pins = store
+    p.run("draft", NAME, NOW)
+
+    def answer(prompt):
+        if "Type SELECT" not in prompt:
+            return "1"
+        if change == "new":
+            private_store.publish(b"another", *pf.STORES["snapshot"])
+        elif change == "modified":
+            folder, suffix, _ = pf.STORES["history"]
+            (private_store.directory(folder) / (pins["history"] + suffix)).write_bytes(
+                b"altered file"
+            )
+        elif change == "edited":
+            (root / "scope-a-selection.json").write_bytes(b"{}")
+        else:
+            (root.parent / NAME).unlink()
+        return "SELECT"
+
+    assert p.run("assist", NAME, NOW, ask=answer)["status"] == "BLOCKED"
+    assert not (root / "scope-a-rights.json").exists()
+
+
+def test_assist_cli_private_menu(store, monkeypatch, capsys):
+    root, pins = store
+    p.run("draft", NAME, NOW)
+    monkeypatch.setattr(sys, "argv", ["cli", "assist", NAME])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli.main() == 2
+    assert json.loads(capsys.readouterr().out)["gaps"] == ["INTERACTIVE_TERMINAL_REQUIRED"]
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    replies = iter(["1", "1", "1", "SELECT"])
+    monkeypatch.setattr("builtins.input", lambda: next(replies))
+    assert cli.main() == 0
+    out, err = capsys.readouterr()
+    assert all(pin in err and pin not in out for pin in pins.values())
+    assert NAME not in out and str(root) not in out
+    assert json.loads(out)["status"] == "SELECTED"
+
+
+def test_changed_assisted_draft_blocks_preparation(store):
+    root, _ = store
+    p.run("draft", NAME, NOW)
+    assist("1", "1", "1", "SELECT")
+    fill(root)
+    path = root / "scope-a-selection.json"
+    path.write_bytes(canonical_json(p._load(path) | {"verify_per_input": []}))
+    assert p.run("prepare", NAME, NOW)["status"] == "BLOCKED"
+    assert not (root / "scope-a-pins.json").exists()

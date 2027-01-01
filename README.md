@@ -1212,6 +1212,34 @@ before starting another draft, subject to retention and deletion rules.
 Exit 0 indicates completion of the requested stage only. Historical data
 acceptance, M3 and trading remain blocked.
 
+## M2.5.9 Assisted Scope A selection
+
+Use this instead of editing the M2.5.8 draft and running `select`. Start
+with an unchanged draft and no existing rights worksheet or pin output.
+In a private, interactive PowerShell window use the variables above.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment.prepare assist $reportName
+```
+
+* The terminal shows private filename digests. Keep them local. Compare
+  them with the capture records and enter the number for each intended
+  file. History and instrument snapshot are required. For native five-minute
+  data enter its number or explicitly type `OMIT`. There are no defaults.
+* Check that you have permission to process the baseline. Type `SELECT`
+  at the final prompt to hash it and create `scope-a-rights.json`.
+  Enter cancels. An invalid choice or a changed inventory blocks selection.
+  Review any discrepancies before creating a new draft.
+* SELECTED with RIGHTS_REQUIRED leaves the original draft unchanged.
+  Fill only the rights fields under `rows` using M2.5.8. Preserve the input
+  digests, `selected` and `draft` fields. The same `prepare` command handles
+  both worksheet formats. The draft digest binds the worksheet to its
+  original candidate list and form. It provides no signature.
+* The menu uses terminal stderr. Only share the final JSON on stdout.
+  Selection checks names and file metadata, including changes during the
+  prompts. Archive bytes are checked later during rights-gated preparation.
+  No selection establishes provenance, grants rights or approves a dataset.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

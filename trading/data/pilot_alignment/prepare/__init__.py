@@ -9,6 +9,7 @@ from trading.domain.encoding import canonical_json
 from ... import private_store
 from ...connectivity import archive
 from .. import approvals as a
+from .. import decision
 from .. import preflight as pf
 
 FOLDER = "private-preparation"
@@ -76,11 +77,92 @@ def _worksheet(choice, baseline):
     }
 
 
-def _finish(report, choice, worksheet, now, gaps):
+class Cancelled(Exception):
+    """No explicit confirmation."""
+
+
+def _snapshot(selection, report):
+    form = _load(selection)
+    available = _available()
+    if (
+        form["report"] != report.name
+        or form["select"] != dict.fromkeys(available)
+        or form["candidates"] != available
+        or not pf._regular(report, pf.LIMIT)
+    ):
+        raise ValueError
+    # Check for changes during the prompt without opening any market archive.
+    paths = [report]
+    for key, pins in available.items():
+        folder, suffix, _ = pf.STORES[key]
+        paths.extend(private_store.directory(folder) / (pin + suffix) for pin in pins)
+    stats = [path.stat() for path in paths]
+    return form, [(st.st_size, st.st_mtime_ns, st.st_ino) for st in stats]
+
+
+def _assist(selection, report, worksheet, ask):
+    if (
+        worksheet.exists()
+        or worksheet.is_symlink()
+        or (worksheet.parent / "scope-a-pins.json").exists()
+    ):
+        raise FileExistsError
+    form, stats = _snapshot(selection, report)
+    selected = {}
+    summary = []
+    for key in ("history", "snapshot", "native"):
+        pins = form["candidates"][key]
+        options = {str(i): pin for i, pin in enumerate(pins, 1)}
+        if key == "native":
+            options["OMIT"] = "OMIT"
+        menu = "\n".join(f"  {number}  {pin}" for number, pin in options.items())
+        answer = ask(
+            f"Private {key} candidates (filename digests, unverified)\n{menu}\n"
+            f"Choose {key} or press Enter to cancel > "
+        )
+        if answer not in options:
+            raise Cancelled
+        selected[key] = options[answer]
+        summary.append(f"{key} {answer}")
+    choice = Selection.model_validate(selected)
+    if (
+        ask(
+            ", ".join(summary) + "\nType SELECT to hash the baseline and create the private "
+            "rights worksheet, or Enter to cancel > "
+        )
+        != "SELECT"
+    ):
+        raise Cancelled
+    if _snapshot(selection, report) != (form, stats):
+        raise ValueError
+    baseline = a._file_pin(report)
+    if _snapshot(selection, report) != (form, stats):
+        raise ValueError
+    _write(
+        worksheet,
+        dict(draft=decision.digest(form), selected=selected, rows=_worksheet(choice, baseline)),
+    )
+
+
+def _prepared_selection(selection, report, worksheet):
+    document = _load(worksheet)
+    if "selected" not in document:
+        return _selected(selection, report.name), document
+    form, _ = _snapshot(selection, report)
+    if set(document) != {"draft", "selected", "rows"} or document["draft"] != decision.digest(form):
+        raise ValueError
+    choice = Selection.model_validate(document["selected"])
+    for key, pins in form["candidates"].items():
+        pin = getattr(choice, key)
+        if pin != "OMIT" and pin not in pins:
+            raise ValueError
+    return choice, document["rows"]
+
+
+def _finish(report, choice, worksheet, rows, now, gaps):
     output = worksheet.with_name("scope-a-pins.json")
     if output.exists() or output.is_symlink():
         raise FileExistsError
-    rows = _load(worksheet)
     baseline = rows["baseline"]["input_pin"]
     expected = _worksheet(choice, baseline)
     if rows.keys() != expected.keys() or any(
@@ -105,7 +187,7 @@ def _finish(report, choice, worksheet, now, gaps):
     _write(output, pins.model_dump())
 
 
-def run(stage, name, now):
+def run(stage, name, now, *, ask=None):
     result = dict(
         status="BLOCKED",
         scope="A",
@@ -119,7 +201,7 @@ def run(stage, name, now):
     gaps = result["gaps"]
     error = "INVALID_REQUEST"
     try:
-        if stage not in ("draft", "select", "prepare"):
+        if stage not in ("draft", "select", "assist", "prepare"):
             raise ValueError
         discovery = pf.inspect(name, now)
         result["candidates"] = discovery["candidates"]
@@ -162,17 +244,26 @@ def run(stage, name, now):
             gaps.extend(["EXPLICIT_SELECTION_REQUIRED", "RIGHTS_REQUIRED"])
         else:
             error = "INVALID_OR_STALE_SELECTION"
-            choice = _selected(selection, name)
-            if stage == "select":
-                error = "BASELINE_OR_WORKSHEET_UNAVAILABLE"
-                _write(worksheet, _worksheet(choice, a._file_pin(report)))
-                result["status"] = "SELECTED"
-                gaps.append("RIGHTS_REQUIRED")
-            else:
+            if stage == "prepare":
+                choice, rows = _prepared_selection(selection, report, worksheet)
                 error = "INVALID_RIGHTS_OR_FILES"
-                _finish(report, choice, worksheet, now, gaps)
+                _finish(report, choice, worksheet, rows, now, gaps)
                 if not gaps:
                     result["status"] = "PREPARED"
+            else:
+                if stage == "assist":
+                    if ask is None:
+                        gaps.append("INTERACTIVE_TERMINAL_REQUIRED")
+                        return result
+                    _assist(selection, report, worksheet, ask)
+                else:
+                    choice = _selected(selection, name)
+                    error = "BASELINE_OR_WORKSHEET_UNAVAILABLE"
+                    _write(worksheet, _worksheet(choice, a._file_pin(report)))
+                result["status"] = "SELECTED"
+                gaps.append("RIGHTS_REQUIRED")
+    except (Cancelled, EOFError, KeyboardInterrupt):
+        gaps.append("SELECTION_CANCELLED")
     except FileExistsError:
         gaps.append("OUTPUT_EXISTS")
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
