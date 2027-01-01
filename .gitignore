@@ -59,3 +59,4 @@ intraday_reference.json
 # Private pilot evidence and approval records
 *.ita-proof
 scope-a-*.json
+scope-a-policy.html

@@ -1240,6 +1240,56 @@ uv run --locked --offline python -m trading.data.pilot_alignment.prepare assist 
   prompts. Archive bytes are checked later during rights-gated preparation.
   No selection establishes provenance, grants rights or approves a dataset.
 
+## M2.5.10 Assisted Scope A rights worksheet
+
+Start from the untouched M2.5.9 SELECTED worksheet. Keep the original
+selection, baseline and rights worksheet in place. Review the public
+[Upstox API Usage Policy](https://upstox.com/developer/api-documentation/api-usage-policy/)
+and current account terms. The policy reviewed on 1 January 2027 permits
+private local storage, long-term raw and normalized retention without a
+time limit, and private research. It prohibits third-party access and
+redistribution. [Reply 19658](https://community.upstox.com/t/19658/2)
+and [reply 18014](https://community.upstox.com/t/18014/3) corroborate private
+retention. The public policy does not establish this account's entitlement
+at capture, deletion triggers or the applicability of the terms at an earlier
+date. The [instrument listing](https://upstox.com/developer/api-documentation/instruments/)
+identifies a separate download. Review its permissions and the derived
+diagnostic separately. No permissions are inferred for independent sources.
+
+Use the PowerShell variables in M2.5.8. Only the public HTML download
+needs internet. It sends no archive, report name, credential or token.
+
+```powershell
+$policy = Join-Path $work 'scope-a-policy.html'
+if (-not (Test-Path -LiteralPath $policy)) {
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://upstox.com/developer/api-documentation/api-usage-policy/' -OutFile $policy -ErrorAction Stop
+}
+uv run --locked --offline python -m trading.data.pilot_alignment.prepare rights $reportName
+```
+
+The command checks the exact reviewed article bytes and retains them as a
+local proof. A markup or policy change can cause POLICY_MISSING_OR_CHANGED.
+Review the source again before updating the pin. Do not bypass the check.
+The draft rechecks the baseline hash and reads no market archive contents.
+
+* RIGHTS_DRAFT creates a separate `scope-a-assisted-rights.json` without
+  overwriting any worksheet. Candle rows suggest Upstox, private engineering,
+  local storage, the retained article digest and the open-ended clause.
+  Confirm applicability before use. If dated or stricter terms apply, use
+  the manual M2.5.8 path instead. No permission is signed or granted.
+* Fill only missing fields in `rows` using verified records. For each input
+  establish entitlement, actual retrieval timestamp and deletion obligations.
+  Use the M2.5.8 format for baseline and snapshot. Leave unresolved entries
+  blank. Never use file modification times, invented deadlines or credentials.
+* Run `uv run --locked --offline python -m trading.data.pilot_alignment.prepare check-rights $reportName`
+  for a redacted per-input gap report. REVIEW covers structure, dates, proof
+  availability and selection binding. The operator verifies actual rights.
+* Only after confirming current rights externally, run
+  `uv run --locked --offline python -m trading.data.pilot_alignment.prepare prepare-assisted $reportName`.
+  This repeats the checks and uses the existing archive hash and proof
+  preparation path. PREPARED remains unsigned. Historical acceptance, M3
+  and trading remain blocked. Only share the final aggregate JSON.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

@@ -11,6 +11,7 @@ from ...connectivity import archive
 from .. import approvals as a
 from .. import decision
 from .. import preflight as pf
+from . import rights as assistance
 
 FOLDER = "private-preparation"
 LIMIT = 1024 * 1024
@@ -144,8 +145,7 @@ def _assist(selection, report, worksheet, ask):
     )
 
 
-def _prepared_selection(selection, report, worksheet):
-    document = _load(worksheet)
+def _prepared_selection(selection, report, document):
     if "selected" not in document:
         return _selected(selection, report.name), document
     form, _ = _snapshot(selection, report)
@@ -157,6 +157,61 @@ def _prepared_selection(selection, report, worksheet):
         if pin != "OMIT" and pin not in pins:
             raise ValueError
     return choice, document["rows"]
+
+
+def _rights_stage(stage, selection, report, worksheet, now, result):
+    gaps = result["gaps"]
+    original = _load(worksheet)
+    if not isinstance(original, dict) or "selected" not in original:
+        gaps.append("ASSISTED_SELECTION_REQUIRED")
+        return
+    choice, blank = _prepared_selection(selection, report, original)
+    expected = _worksheet(choice, a._file_pin(report))
+    if blank != expected:
+        gaps.append("BASELINE_OR_WORKSHEET_CHANGED")
+        return
+    target = worksheet.with_name(assistance.ASSISTED)
+    try:
+        content = assistance.article(target.with_name(assistance.POLICY_FILE))
+    except (ValueError, OSError):
+        gaps.append("POLICY_MISSING_OR_CHANGED")
+        return
+    if stage == "rights":
+        if target.exists() or target.is_symlink() or (target.parent / "scope-a-pins.json").exists():
+            raise FileExistsError
+        a.retain(content)
+        result["candidates"]["proof"] = len(pf.candidates(*a.STORE))
+        rows = expected
+        assistance.suggest(rows)
+        _write(target, dict(source=decision.digest(original), rows=rows))
+    else:
+        document = _load(target)
+        if set(document) != {"source", "rows"} or document["source"] != decision.digest(original):
+            gaps.append("SELECTION_CHANGED")
+            return
+        rows = document["rows"]
+        if (
+            not isinstance(rows, dict)
+            or rows.keys() != expected.keys()
+            or any(
+                not isinstance(rows[key], dict)
+                or rows[key].get("input_pin") != expected[key]["input_pin"]
+                for key in expected
+            )
+        ):
+            gaps.append("SELECTION_CHANGED")
+            return
+    result["rights_gaps"] = assistance.check(rows, now)
+    if result["rights_gaps"]:
+        gaps.append("RIGHTS_REQUIRED")
+        if stage == "rights":
+            result["status"] = "RIGHTS_DRAFT"
+    elif stage == "check-rights":
+        result["status"] = "REVIEW"
+    elif stage == "prepare-assisted":
+        _finish(report, choice, worksheet, rows, now, gaps)
+        if not gaps:
+            result["status"] = "PREPARED"
 
 
 def _finish(report, choice, worksheet, rows, now, gaps):
@@ -201,7 +256,8 @@ def run(stage, name, now, *, ask=None):
     gaps = result["gaps"]
     error = "INVALID_REQUEST"
     try:
-        if stage not in ("draft", "select", "assist", "prepare"):
+        rights_stages = ("rights", "check-rights", "prepare-assisted")
+        if stage not in ("draft", "select", "assist", "prepare", *rights_stages):
             raise ValueError
         discovery = pf.inspect(name, now)
         result["candidates"] = discovery["candidates"]
@@ -244,8 +300,11 @@ def run(stage, name, now, *, ask=None):
             gaps.extend(["EXPLICIT_SELECTION_REQUIRED", "RIGHTS_REQUIRED"])
         else:
             error = "INVALID_OR_STALE_SELECTION"
-            if stage == "prepare":
-                choice, rows = _prepared_selection(selection, report, worksheet)
+            if stage in rights_stages:
+                error = "INVALID_WORKSHEET_OR_FILES"
+                _rights_stage(stage, selection, report, worksheet, now, result)
+            elif stage == "prepare":
+                choice, rows = _prepared_selection(selection, report, _load(worksheet))
                 error = "INVALID_RIGHTS_OR_FILES"
                 _finish(report, choice, worksheet, rows, now, gaps)
                 if not gaps:
