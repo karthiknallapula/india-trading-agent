@@ -1119,6 +1119,49 @@ This patch does not establish independent reviewer custody or unseen data
 release. Real B validation remains pending. No real assessment, M3 release
 or trading follows from the tests.
 
+## M2.5.7 Scope A offline preflight
+
+On the authorized Windows PC, use the existing pilot report filename in
+place of the example. Leave the token removed. Use the existing locked
+environment so uv does not need to install anything.
+
+```powershell
+uv run --locked --offline python -m trading.data.pilot_alignment.preflight pilot-00000000000000000000000000000000.json
+```
+
+This first pass checks file metadata only. It counts plausible local files
+under the existing private store and never selects an archive automatically.
+A proof count includes all proof types. It cannot establish rights coverage.
+Expect BLOCKED (exit 2) with missing files and required pins listed in
+`gaps`. Native five-minute data is optional for this inventory. Only share
+the aggregate JSON. Keep filenames, digests, source files and proofs private.
+
+For a byte check, first confirm current rights and provenance externally.
+Supply independently checked digests through standard input with `--pinned`.
+Use a private canonical JSON line with the following keys in sorted order.
+Replace the placeholders with lowercase SHA-256 digests.
+
+```json
+{"history":"<archive>","inputs":"<Inputs proof>","rights":"<RightsRecord proof>","schema_version":1}
+```
+
+```powershell
+Get-Content -Raw -LiteralPath $privatePinsFile | uv run --locked --offline python -m trading.data.pilot_alignment.preflight $reportName --pinned
+```
+
+Use the M2.5.6C proof store and M2.5.6E rights format. This preflight
+covers the prior report, minute archive, explicit instrument snapshot and
+optional native archive only. Additional references require separate
+review and are rejected here. Exact rights coverage, current dates and
+retained terms are checked before hashing the selected files. Open-ended
+rights without supported deadlines remain unresolved. Never invent dates.
+
+REVIEW (exit 0) confirms byte identity only. File contents still require
+reproduction under a fresh frozen plan. `unchecked_prerequisites` lists
+items this tool cannot certify, including current trust and signed receipts.
+It writes no evidence, performs no comparison and grants no approval.
+Historical acceptance, M3 and trading stay blocked.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
