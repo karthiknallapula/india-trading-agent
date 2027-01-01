@@ -1342,6 +1342,13 @@ Post-access rights and deletion conditions remain unresolved. Preserve
 the existing worksheets and leave unsupported fields blank. This review
 changes no approval rules or runtime behavior.
 
+## M2.5.13 data feasibility review
+
+The [M2 completion review](docs/m2-completion.md) maps current checks to
+the remaining source, coverage and watchlist decisions. M2 remains open.
+The next proposed offline test extends the Scope B rehearsal while
+provider evidence is pending.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
