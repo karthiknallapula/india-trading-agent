@@ -18,6 +18,7 @@ def directory(folder, *, create=False):
         "private-actions",
         "private-five",
         "private-approvals",
+        "private-preparation",
     }:
         raise ValueError("Unknown private store")
     base = Path(os.environ.get("LOCALAPPDATA", ""))

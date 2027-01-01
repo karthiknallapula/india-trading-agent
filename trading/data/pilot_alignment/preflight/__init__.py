@@ -42,12 +42,12 @@ def _regular(path, limit):
     )
 
 
-def _count(folder, suffix, limit):
+def candidates(folder, suffix, limit):
     root = private_store.directory(folder)
     if not root.exists():
-        return 0
-    return sum(
-        1
+        return []
+    return sorted(
+        path.stem
         for path in root.iterdir()
         if path.suffix == suffix
         and re.fullmatch("[a-f0-9]{64}", path.stem)
@@ -57,22 +57,26 @@ def _count(folder, suffix, limit):
 
 def _pinned(report, pins, now, gaps):
     inputs = a._read(pins.inputs, a.Inputs)
-    selected = {"history": pins.history, "snapshot": inputs.snapshot}
+    rights = a._read(pins.rights, a.RightsRecord)
+    check_files(report, inputs, pins.history, rights, now, gaps)
+
+
+def check_files(report, inputs, history, rights, now, gaps):
+    selected = {"history": history, "snapshot": inputs.snapshot}
     if inputs.native is not None:
         selected["native"] = inputs.native
     if inputs != a.Inputs(baseline=inputs.baseline, snapshot=inputs.snapshot, native=inputs.native):
         gaps.append("UNSUPPORTED_REFERENCE_INPUTS")
         return
-    expected = a.input_pins(inputs, pins.history)
+    expected = a.input_pins(inputs, history)
     if len(expected) != len(selected) + 1:
         gaps.append("DUPLICATE_INPUT")
         return
-    rights = a._read(pins.rights, a.RightsRecord)
     if len(rights.entries) != len(expected) or {r.input_pin for r in rights.entries} != expected:
         gaps.append("RIGHTS_COVERAGE")
         return
     for row in rights.entries:
-        if not row.retrieved_at <= now < row.retain_until <= row.delete_by:
+        if not a.current_right(row, now, now, "A"):
             gaps.append("RIGHTS_DATES")
             return
     for pin in sorted({r.terms_digest for r in rights.entries}):
@@ -102,7 +106,7 @@ def inspect(report_name: str, now: datetime, pins: Pins | None = None):
         report = archive.directory().parent / report_name
         counts["baseline"] = int(_regular(report, LIMIT))
         for key, store in STORES.items():
-            counts[key] = _count(*store)
+            counts[key] = len(candidates(*store))
         for key in ("baseline", "history", "snapshot", "proof"):
             if not counts[key]:
                 gaps.append(f"{key.upper()}_MISSING")

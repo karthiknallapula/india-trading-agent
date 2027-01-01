@@ -1153,14 +1153,64 @@ Use the M2.5.6C proof store and M2.5.6E rights format. This preflight
 covers the prior report, minute archive, explicit instrument snapshot and
 optional native archive only. Additional references require separate
 review and are rejected here. Exact rights coverage, current dates and
-retained terms are checked before hashing the selected files. Open-ended
-rights without supported deadlines remain unresolved. Never invent dates.
+retained terms are checked before hashing the selected files. See M2.5.8 for documented open-ended
+rights in Scope A. Never invent dates.
 
 REVIEW (exit 0) confirms byte identity only. File contents still require
 reproduction under a fresh frozen plan. `unchecked_prerequisites` lists
 items this tool cannot certify, including current trust and signed receipts.
 It writes no evidence, performs no comparison and grants no approval.
 Historical acceptance, M3 and trading stay blocked.
+
+## M2.5.8 Private Scope A evidence preparation
+
+Use only the authorized local PC. These commands need no broker token.
+Set the following variables in each new PowerShell session, using your
+actual report filename. Use the environment from your locked installation.
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = "$env:LOCALAPPDATA\IndiaTradingAgent\venv"
+$work = "$env:LOCALAPPDATA\IndiaTradingAgent\private-preparation"
+$reportName = 'pilot-00000000000000000000000000000000.json'
+uv run --locked --offline python -m trading.data.pilot_alignment.prepare draft $reportName
+```
+
+1. **DRAFT** reads metadata only. Open `$work\scope-a-selection.json`
+   privately. Check provenance against retained records. In `select`, enter
+   the independently checked history and snapshot digests and the native
+   digest or explicit `"OMIT"`. Leave candidates unchanged. Filename hashes
+   are unverified candidates. Check applicable rights before reading files.
+2. **SELECTED** hashes the baseline report and creates
+   `$work\scope-a-rights.json` with one row per selected input. Run
+   `uv run --locked --offline python -m trading.data.pilot_alignment.prepare select $reportName`.
+   Complete each row locally using the M2.5.6E requirements. Use ISO 8601
+   timestamps with offsets, PRIVATE_LOCAL storage and the documented
+   processing permission. Retain the applicable original terms privately
+   with M2.5.6C's `approvals.retain` and enter its digest in `terms_digest`.
+   Keep credentials out of all forms and proofs.
+3. **PREPARED** requires current rights coverage, retained terms and matching
+   file hashes. Run
+   `uv run --locked --offline python -m trading.data.pilot_alignment.prepare prepare $reportName`.
+   It stores canonical unsigned Inputs and RightsRecord proofs and creates
+   `$work\scope-a-pins.json`. Check pins independently before using that
+   file with M2.5.7. No comparison, trust enrollment or approval occurs.
+
+**Documented open-ended retention** is supported for Scope A private
+engineering only. Keep the existing two deadlines for dated rights. Only
+when the retained terms explicitly permit open-ended retention, remove
+both deadline fields and add `"retention": "DOCUMENTED_OPEN_ENDED"`,
+`retention_clause` identifying the exact permission and `deletion_conditions`
+describing revocation and deletion obligations. Set `permitted_processing`
+to `PRIVATE_ENGINEERING`. Unknown or silent terms remain unresolved.
+The operator must verify the meaning, continued validity and compliance
+before each use. Software checks structure and hashes only.
+
+Only share the console JSON. Worksheets and pins are private plaintext.
+Outputs are exclusive. If OUTPUT_EXISTS appears, review existing files and
+move prior worksheets and pins together to authorized private storage
+before starting another draft, subject to retention and deletion rules.
+Exit 0 indicates completion of the requested stage only. Historical data
+acceptance, M3 and trading remain blocked.
 
 ## M2.5.5 historical quality reports
 

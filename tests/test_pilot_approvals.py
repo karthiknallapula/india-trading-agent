@@ -111,13 +111,32 @@ def build(
     return record, trust, proof
 
 
-def test_real_offline_reproduction(local):  # noqa: F811
+def open_ended(record):
+    first, *rest = record.entries
+    row = a.OpenEndedRights(
+        **(
+            first.model_dump(exclude={"retain_until", "delete_by"})
+            | {
+                "permitted_processing": "PRIVATE_ENGINEERING",
+                "retention": "DOCUMENTED_OPEN_ENDED",
+                "retention_clause": "synthetic clause",
+                "deletion_conditions": "on revocation",
+            }
+        )
+    )
+    return a.RightsRecord(entries=(row, *rest))
+
+
+@pytest.mark.parametrize("change", [None, open_ended])
+def test_real_offline_reproduction(local, change):  # noqa: F811
     name, history = local
     refs = dict(snapshot=single_snapshot())
     report, details = a.review(
         name, NOW - 2 * DAY, history=history, readiness=True, include_details=True, **refs
     )
-    record, trust, _ = build(name, history, refs, False, report, details=details)
+    record, trust, _ = build(
+        name, history, refs, False, report, details=details, change_rights=change
+    )
     result = a.assess(
         d.pin_of(record),
         name,
@@ -158,6 +177,11 @@ def sample(tmp_path, monkeypatch):
         return check, trust, proof, root
 
     return run
+
+
+def test_scope_b_rejects_open_ended(sample):
+    check, *_ = sample(change_rights=open_ended)
+    assert check().reason == "RIGHTS"
 
 
 def test_countersignature(sample):

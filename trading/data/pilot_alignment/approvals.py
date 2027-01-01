@@ -57,7 +57,7 @@ def inventory(report_name: str, **references) -> Inputs:
     return Inputs(baseline=_file_pin(baseline), **references)
 
 
-class InputRights(Model):
+class _Right(Model):
     input_pin: Sha256
     provider: NonEmpty
     terms_digest: Sha256
@@ -65,12 +65,34 @@ class InputRights(Model):
     retrieved_at: UtcTimestamp
     permitted_processing: Literal["PRIVATE_ENGINEERING", "PRIVATE_AND_INDEPENDENT"]
     storage: Literal["PRIVATE_LOCAL"]
+
+
+class InputRights(_Right):
     retain_until: UtcTimestamp
     delete_by: UtcTimestamp
 
 
+class OpenEndedRights(_Right):
+    """Explicit documented permission for Scope A, never inferred from absent dates."""
+
+    retention: Literal["DOCUMENTED_OPEN_ENDED"]
+    retention_clause: NonEmpty
+    deletion_conditions: NonEmpty
+    permitted_processing: Literal["PRIVATE_ENGINEERING"]
+
+
 class RightsRecord(Model):
-    entries: Annotated[tuple[InputRights, ...], Field(min_length=1)]
+    entries: Annotated[tuple[InputRights | OpenEndedRights, ...], Field(min_length=1)]
+
+
+def current_right(row, cutoff, now, scope):
+    if not row.retrieved_at <= cutoff <= now:
+        return False
+    if isinstance(row, OpenEndedRights):
+        return scope == "A"
+    return now < row.retain_until <= row.delete_by and (
+        scope == "A" or row.permitted_processing == "PRIVATE_AND_INDEPENDENT"
+    )
 
 
 def input_pins(inputs: Inputs, history: str):
@@ -199,9 +221,7 @@ class _Local:
         _check(len(rights.entries) == len(expected))
         _check({row.input_pin for row in rights.entries} == expected)
         for row in rights.entries:
-            _check(row.retrieved_at <= plan.cutoff <= now < row.retain_until <= row.delete_by)
-            if plan.scope == "B":
-                _check(row.permitted_processing == "PRIVATE_AND_INDEPENDENT")
+            _check(current_right(row, plan.cutoff, now, plan.scope))
             self._current(row.terms_digest)
             _check(private_store.read(row.terms_digest, *STORE))
 
