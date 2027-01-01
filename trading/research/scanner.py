@@ -13,7 +13,7 @@ from trading.data.validation import instruments_as_of, select_as_of
 from trading.domain.common import Identifier, Model, PositiveCount, Sha256, UtcTimestamp
 from trading.domain.reference import Direction, InstrumentStatus, SegmentKind, SessionKind
 
-from .identity import candle_key, logical_key
+from .identity import candle_key, logical_key, logical_key_with_rows
 from .snapshot import FeatureSnapshot, FeatureSpec, build_snapshot
 
 
@@ -408,7 +408,7 @@ def scan(
             else None
         )
 
-    screen_key = logical_key(
+    screen_key = logical_key_with_rows(
         "screen",
         config.model_dump(exclude={"specs"}),
         sorted(config.specs, key=lambda s: s.key),
@@ -417,7 +417,7 @@ def scan(
         held,
         pending,
         watch,
-        [
+        rows=(
             (
                 k,
                 reference(instruments.get(k)),
@@ -428,7 +428,7 @@ def scan(
                 ranks.get(k),
             )
             for k in universe
-        ],
+        ),
     )
     return ScanReport(
         config_hash=config.config_hash,

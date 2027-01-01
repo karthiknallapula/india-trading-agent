@@ -1,6 +1,7 @@
 """Versioned, platform-independent logical identities for synthetic replay."""
 
 import json
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -42,13 +43,35 @@ def _encode(value):
     raise TypeError("Unsupported identity value")
 
 
+def _json(value) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
+
+
 def logical_payload(kind: str, *parts) -> str:
     """Canonical ASCII input for a logical identity."""
-    return json.dumps(["replay-v1", kind, _encode(parts)], separators=(",", ":"), ensure_ascii=True)
+    return _json(["replay-v1", kind, _encode(parts)])
 
 
 def logical_key(kind: str, *parts) -> str:
     return sha256(logical_payload(kind, *parts).encode("ascii")).hexdigest()
+
+
+def logical_key_with_rows(kind: str, *parts, rows: Iterable[object]) -> str:
+    """Equivalent to logical_key(kind, *parts, list(rows)), retaining one row at a time."""
+    # The last argument encodes as ["sequence",[]]. Reuse the canonical envelope,
+    # including nested header fields, and fill only its final empty array.
+    prefix, marker, suffix = logical_payload(kind, *parts, ()).rpartition("[]")
+    if not marker or not prefix.endswith('["sequence",') or suffix != "]]]]":
+        raise ValueError("Unexpected logical sequence encoding")
+    digest = sha256(prefix.encode("ascii"))
+    digest.update(b"[")
+    for index, row in enumerate(rows):
+        if index:
+            digest.update(b",")
+        digest.update(_json(_encode(row)).encode("ascii"))
+    digest.update(b"]")
+    digest.update(suffix.encode("ascii"))
+    return digest.hexdigest()
 
 
 def candle_key(c: Candle) -> str:

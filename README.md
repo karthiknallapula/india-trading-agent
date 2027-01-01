@@ -1447,6 +1447,29 @@ remaining 101 calls. The separate full reference runs without the cache.
 Use repeated runs to interpret tail timings. With 102 observations the
 nearest-rank p99 is the second slowest call.
 
+## M2.5.18 scanner memory and garbage collection
+
+The scanner now encodes the final sequence of screen rows one at a time
+into the existing logical identity. The header, ordering, escaping and
+canonical numeric and timestamp encodings are unchanged. This removes
+the second whole-universe representation previously built for hashing.
+The scanner still holds the actual report and prior-session cache.
+The implementation leaves Python's garbage collector settings alone.
+
+Run `uv run --locked --offline python -m tools.scan_memory` in a fresh
+process to measure the 500-name, 25-slot fixture. After one warm-up, each
+checkpoint at +2, +11 and +12 seconds starts a new allocation trace. The
+report shows current and peak traced Python bytes and collection counts
+by generation during the scan and its coverage checks. Feed loading and
+the warmed cache predate tracing. These numbers exclude pre-existing
+allocations and do not measure total process memory. Use the separate
+`tools.scan_capacity` command for timing without tracing overhead.
+
+Regression tests compare streamed identities against the complete
+canonical payload, including empty sequences, escaped text, Unicode,
+typed values, malformed rows and a real scanner report. Memory and
+latency measurements are diagnostic and depend on the host.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

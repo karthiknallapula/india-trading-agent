@@ -301,3 +301,20 @@ def test_prior_cache_rechecks_eligibility_but_ignores_after_open_correction(tmp_
     assert B not in reports[0].watchlist and B in reports[1].watchlist
     assert reports[0].rows[0].metrics == reports[1].rows[0].metrics
     assert reports[0].rows[0].metrics.volume < correction.volume
+
+
+def test_screen_stream_matches_whole_payload(path, monkeypatch):
+    observed = []
+    stream = scanner.logical_key_with_rows
+
+    def check(kind, *parts, rows):
+        assert iter(rows) is rows
+        materialized = list(rows)
+        actual = stream(kind, *parts, rows=iter(materialized))
+        assert actual == scanner.logical_key(kind, *parts, materialized)
+        observed.append(actual)
+        return actual
+
+    monkeypatch.setattr(scanner, "logical_key_with_rows", check)
+    report = run(FrozenFeed(path), held=(A,), capacity=1)
+    assert observed == [report.screen_key]
