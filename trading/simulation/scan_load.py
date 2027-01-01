@@ -7,7 +7,7 @@ from time import perf_counter_ns
 
 from trading.data.storage import FrozenFeed, publish_dataset, query_as_of
 from trading.data.synthetic import generate_lifecycle
-from trading.research.scanner import ScanConfig, scan
+from trading.research.scanner import PriorSessionCache, ScanConfig, scan
 from trading.research.snapshot import FeatureSpec
 
 CONFIG = ScanConfig(
@@ -68,14 +68,22 @@ def delayed_roster(size):
     return replace(data, candles=tuple(candles))
 
 
-def _measure(feed, capacity, lag):
+def _measure(feed, capacity, lag, *, prior_cache=None):
     session = feed.dataset.sessions[1]
     end = session.open_at + timedelta(minutes=4)
     at = end + timedelta(seconds=lag)
     held, pending = load_key(0), load_key(1)
     config = CONFIG.model_copy(update={"capacity": capacity, "version": "m2515-v1"})
     start = perf_counter_ns()
-    report = scan(feed, session.session_id, at, config, held=(held,), pending=(pending,))
+    report = scan(
+        feed,
+        session.session_id,
+        at,
+        config,
+        held=(held,),
+        pending=(pending,),
+        prior_cache=prior_cache,
+    )
     elapsed = perf_counter_ns() - start
     watch = set(report.watchlist)
     monitors = {r.instrument_id for r in report.rows if r.monitor_only}
@@ -144,11 +152,12 @@ def benchmark(root, size, capacity=25, *, cycles=1):
     else:
         raise ValueError("Scanner dropped a mandatory subscription")
 
+    prior_cache = PriorSessionCache()
     measured = {}
     times = []
     for _ in range(cycles):
         for lag in (2, 11, 12):
-            report, sample = _measure(feed, capacity, lag)
+            report, sample = _measure(feed, capacity, lag, prior_cache=prior_cache)
             times.append(sample.pop("scan_ms"))
             if lag in measured and measured[lag] != (report, sample):
                 raise ValueError("Non-reproducible scan")
@@ -172,6 +181,8 @@ def benchmark(root, size, capacity=25, *, cycles=1):
         overflow_rejected=True,
         bounded_scan_ms=times,
         latency_ms=_latency(times),
+        first_scan_ms=times[0],
+        warm_latency_ms=_latency(times[1:]),
         samples=samples,
         reference=reference,
     )

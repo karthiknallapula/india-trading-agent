@@ -192,6 +192,50 @@ def _rank(metrics):
     return sorted(sorted(metrics), key=lambda k: metrics[k].turnover, reverse=True)
 
 
+class _PriorHistory:
+    """Only minutes known by this session's open, including incomplete grids."""
+
+    def __init__(self, candles, current, prior):
+        self.rows = defaultdict(list)
+        self.expected = 0
+        self._keys: dict[str, tuple[str, ...]] = {}
+        self._metrics: dict[str, Metrics] = {}
+        if prior:
+            self.expected = sum(
+                (g.close_at - g.open_at) // timedelta(minutes=1)
+                for g in prior.segments
+                if g.kind == SegmentKind.CONTINUOUS
+            )
+            for candle in select_as_of(candles, current.open_at):
+                if candle.context.session_id == prior.session_id:
+                    self.rows[candle.instrument_id].append(candle)
+
+    def metrics(self, key):
+        if key not in self._metrics:
+            self._metrics[key] = _metrics(self.rows[key])
+        return self._metrics[key]
+
+    def keys(self, key):
+        if key not in self._keys:
+            self._keys[key] = tuple(candle_key(c) for c in self.rows[key])
+        return self._keys[key]
+
+
+class PriorSessionCache:
+    """One entry per replay driver. Never reuse across feeds or session changes."""
+
+    def __init__(self):
+        self._entry = None
+
+    def _get(self, feed, current, prior):
+        entry = self._entry
+        if entry is None or entry[0] is not feed or entry[1] is not current:
+            history = _PriorHistory(feed.dataset.candles, current, prior)
+            self._entry = (feed, current, history)
+            return history
+        return entry[2]
+
+
 def scan(
     path: Path | FrozenFeed,
     session_id: str,
@@ -200,6 +244,7 @@ def scan(
     *,
     held: tuple[str, ...] = (),
     pending: tuple[str, ...] = (),
+    prior_cache: PriorSessionCache | None = None,
 ) -> ScanReport:
     """Rank from prior data known at open. Recheck eligibility at the decision."""
     if as_of.utcoffset() is None:
@@ -233,17 +278,11 @@ def scan(
     if len(reserved) > config.capacity:
         raise ValueError("Monitoring capacity exceeded. Cannot drop held or pending instruments")
     prior = _prior(data.sessions, current)
-    history = defaultdict(list)
-    expected = 0
-    if prior:
-        expected = sum(
-            (g.close_at - g.open_at) // timedelta(minutes=1)
-            for g in prior.segments
-            if g.kind == SegmentKind.CONTINUOUS
-        )
-        for c in select_as_of(data.candles, current.open_at):
-            if c.context.session_id == prior.session_id:
-                history[c.instrument_id].append(c)
+    history = (
+        prior_cache._get(path, current, prior)
+        if prior_cache is not None and isinstance(path, FrozenFeed)
+        else _PriorHistory(data.candles, current, prior)
+    )
     # Keep the original audit universe for single-record fixtures.
     instruments = (
         instruments_as_of(data.instruments, t, t)
@@ -299,13 +338,13 @@ def scan(
                 issues.append(f"{d.value}_NOT_ELIGIBLE")
         if not directions[key]:
             continue
-        if not expected:
+        if not history.expected:
             issues.append("NO_PRIOR_SESSION")
             continue
-        if len(history[key]) != expected:
+        if len(history.rows[key]) != history.expected:
             issues.append("PRIOR_GAP")
             continue
-        m = metrics[key] = _metrics(history[key])
+        m = metrics[key] = history.metrics(key)
         if m.volume < config.min_volume:
             issues.append("LOW_VOLUME")
         if m.turnover < config.min_turnover:
@@ -383,7 +422,7 @@ def scan(
                 k,
                 reference(instruments.get(k)),
                 tuple(reference(e) for e in eligibility[k]),
-                tuple(candle_key(c) for c in history[k]) if directions[k] else (),
+                history.keys(k) if directions[k] else (),
                 directions[k],
                 metrics.get(k),
                 ranks.get(k),

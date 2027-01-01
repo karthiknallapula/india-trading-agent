@@ -6,7 +6,7 @@ import pytest
 
 from trading.data.storage import FrozenFeed, publish_dataset
 from trading.data.synthetic import generate_session, generate_synthetic
-from trading.domain.reference import Direction
+from trading.domain.reference import Direction, Eligibility
 from trading.research import scanner
 from trading.research.scanner import Metrics, ScanConfig, ScanReport, scan
 from trading.research.snapshot import FeatureSpec
@@ -20,7 +20,7 @@ def path(tmp_path_factory):
     return publish_dataset(tmp_path_factory.mktemp("scanner"), generate_synthetic(extended=True))
 
 
-def run(path, day=6, seconds=902, capacity=2, held=(), pending=(), **filters):
+def run(path, day=6, seconds=902, capacity=2, held=(), pending=(), prior_cache=None, **filters):
     thresholds = dict(
         version="screen-v1",
         min_volume=1,
@@ -34,6 +34,7 @@ def run(path, day=6, seconds=902, capacity=2, held=(), pending=(), **filters):
         ScanConfig(capacity=capacity, specs=SPECS, **(thresholds | filters)),
         held=held,
         pending=pending,
+        prior_cache=prior_cache,
     )
 
 
@@ -219,9 +220,84 @@ def test_turnover_tie_at_capacity(tmp_path):
 def test_frozen_scan_matches_disk_across_late_revisions(path):
     """Compare the complete report to the separate DuckDB selector, including rewinds."""
     feed = FrozenFeed(path)
+    cache = scanner.PriorSessionCache()
     for seconds in (989, 990, 1379, 1380, 3179, 3180, 1379):
         expected = run(path, day=7, seconds=seconds)
-        actual = run(feed, day=7, seconds=seconds)
+        actual = run(feed, day=7, seconds=seconds, prior_cache=cache)
         assert actual.model_dump_json() == expected.model_dump_json()
         assert actual.coverage == expected.coverage
         assert [row.candidates for row in actual.rows] == [row.candidates for row in expected.rows]
+
+
+def test_prior_cache_reuses_only_open_history(path, monkeypatch):
+    from unittest.mock import Mock
+
+    feed = FrozenFeed(path)
+    other = FrozenFeed(path)
+    cache = scanner.PriorSessionCache()
+    cases = [
+        (feed, {}),
+        (feed, dict(capacity=1, held=(A,))),
+        (feed, dict(pending=(B,), min_volume=10**8)),
+        (feed, dict(day=7, seconds=990)),
+        (feed, {}),
+        (other, {}),
+    ]
+    expected = [run(source, **options) for source, options in cases]
+    selection = Mock(wraps=scanner.select_as_of)
+    keys = Mock(wraps=scanner.candle_key)
+    metrics = Mock(wraps=scanner._metrics)
+    monkeypatch.setattr(scanner, "select_as_of", selection)
+    monkeypatch.setattr(scanner, "candle_key", keys)
+    monkeypatch.setattr(scanner, "_metrics", metrics)
+    for i, (source, options) in enumerate(cases):
+        actual = run(source, prior_cache=cache, **options)
+        assert actual.model_dump_json() == expected[i].model_dump_json()
+        assert selection.call_count == (1, 1, 1, 2, 3, 4)[i]
+        if i == 0:
+            counts = keys.call_count, metrics.call_count
+            assert all(counts)
+        if i in (1, 2):
+            assert (keys.call_count, metrics.call_count) == counts
+
+
+def test_prior_cache_rechecks_eligibility_but_ignores_after_open_correction(tmp_path):
+    data = generate_session()
+    start = data.sessions[1].open_at
+    change = start + timedelta(minutes=5)
+    original = next(c for c in data.candles if c.instrument_id == A and c.end_at < start)
+    correction = original.model_copy(
+        update=dict(
+            revision=1,
+            volume=999999,
+            available_at=change,
+            context=original.context.model_copy(update=dict(recorded_at=change, trace_id="late")),
+        )
+    )
+    withdrawn = next(e for e in data.eligibility if e.instrument_id == B).model_copy(
+        update=dict(available_at=change, long=Eligibility.INELIGIBLE, short=Eligibility.INELIGIBLE)
+    )
+    dataset = replace(
+        data, candles=(*data.candles, correction), eligibility=(*data.eligibility, withdrawn)
+    )
+    feed = FrozenFeed(publish_dataset(tmp_path, dataset))
+    config = ScanConfig(
+        version="prior",
+        capacity=2,
+        min_volume=1,
+        min_turnover=Decimal(0),
+        min_range_fraction=Decimal(0),
+        specs=SPECS,
+    )
+    cache = scanner.PriorSessionCache()
+    earlier = change - timedelta(seconds=1)
+    reports = []
+    for at in (change, earlier, change):
+        args = feed, data.sessions[1].session_id, at, config
+        result = scan(*args, prior_cache=cache)
+        assert result == scan(*args)
+        reports.append(result)
+    assert reports[0] == reports[2]
+    assert B not in reports[0].watchlist and B in reports[1].watchlist
+    assert reports[0].rows[0].metrics == reports[1].rows[0].metrics
+    assert reports[0].rows[0].metrics.volume < correction.volume

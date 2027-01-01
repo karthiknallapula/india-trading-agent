@@ -1424,6 +1424,29 @@ late publication, revision, invalidation and rewind. The scale test also
 checks how many rows reach the per-name selector, avoiding timing
 thresholds on shared CI machines.
 
+## M2.5.17 prior-session reuse and tail latency
+
+The replay driver and capacity benchmark each own a single-entry
+`PriorSessionCache`. With a verified `FrozenFeed`, repeated scans reuse
+the prior rows visible at the current session open, their logical candle
+identities and their volume, turnover and range metrics. A different feed
+object or session replaces the entry. Restarts rebuild it. Disk-backed
+scans and calls without a cache always recompute the history.
+
+The cache retains one feed and adds storage proportional to the prior
+session. It never stores the selected watchlist or a completed report.
+Each decision rechecks instrument state and eligibility, applies the
+current configuration and reservations, ranks the screen and reads
+current snapshots. A correction first published after the open cannot
+change that session's opening screen.
+
+Run `uv run --locked --offline python -m tools.scan_capacity`. The
+102-call distribution still includes the first scan. `first_scan_ms`
+isolates its initialization cost and `warm_latency_ms` covers the
+remaining 101 calls. The separate full reference runs without the cache.
+Use repeated runs to interpret tail timings. With 102 observations the
+nearest-rank p99 is the second slowest call.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.

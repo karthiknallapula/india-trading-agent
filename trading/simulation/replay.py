@@ -9,7 +9,7 @@ from trading.data.storage import FrozenFeed
 from trading.data.synthetic import SESSION
 from trading.data.validation import select_as_of
 from trading.domain.reference import Direction, SegmentKind
-from trading.research.scanner import ScanConfig, scan
+from trading.research.scanner import PriorSessionCache, ScanConfig, scan
 from trading.research.snapshot import FeatureSpec, build_snapshot
 from trading.research.strategy import (
     NoSignal,
@@ -212,6 +212,7 @@ class Session:
         require_capabilities(capabilities)
         scenario.validate(feed)
         self.root, self.feed, self.scenario = root, feed, scenario
+        self._prior_cache = PriorSessionCache()
         self.spec = scenario.run
         self.session = scenario.market.session
         self.clock = self.spec.clock
@@ -356,6 +357,7 @@ class Session:
                 self.spec.screen,
                 held=held,
                 pending=pending,
+                prior_cache=self._prior_cache,
             )
             snapshots = {
                 s: build_snapshot(

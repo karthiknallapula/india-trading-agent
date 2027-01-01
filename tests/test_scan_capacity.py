@@ -10,6 +10,8 @@ def test_staged_scan_delays_and_recovery(tmp_path):
     assert len(result["bounded_scan_ms"]) == 6
     assert min(result["bounded_scan_ms"]) >= 0
     assert result["latency_ms"] == _latency(result["bounded_scan_ms"])
+    assert result["first_scan_ms"] == result["bounded_scan_ms"][0]
+    assert result["warm_latency_ms"] == _latency(result["bounded_scan_ms"][1:])
     assert result["overflow_rejected"]
     reference = result["reference"]
     assert reference["coverage"]["universe"] == 50
