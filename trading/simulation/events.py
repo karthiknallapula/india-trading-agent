@@ -113,6 +113,7 @@ class Mark(Model):
 
 
 BLOCKS = {
+    "FEED_INTERRUPTION": ("RUN", "CLEAR"),
     "SCANNER_FAILURE": ("RUN", "RUN_END"),
     "SIGN_FLIP": ("RUN", "RUN_END"),
     "CONFLICTING_DUPLICATE": ("RUN", "RUN_END"),

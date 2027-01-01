@@ -195,7 +195,7 @@ class GuardedReplay(FundedReplay):
         return self.db.execute(
             """SELECT 1 FROM blocks b WHERE b.code NOT IN
             ('STALE_MARK','FUNDING_DEFICIT','LOSS_CAP','DRAWDOWN_CAP',
-             'CAPACITY_EXCEEDED','SCANNER_FAILURE')
+             'CAPACITY_EXCEEDED','SCANNER_FAILURE','FEED_INTERRUPTION')
             AND (b.code NOT IN ('UNKNOWN_WRITE','SIGN_FLIP')
                  OR NOT EXISTS (SELECT 1 FROM observed WHERE kind=b.code)
                  OR EXISTS (SELECT 1 FROM observed WHERE kind=b.code AND instrument=?))""",

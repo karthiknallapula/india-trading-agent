@@ -1,6 +1,6 @@
 """Deterministic, single-session integration driver for fictional NSE cash fixtures."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
@@ -23,6 +23,7 @@ from .accounting import Policy, Schedule
 from .batch import Batch, EntryCheck
 from .clock import MIN, Clock
 from .events import Decision
+from .feed_recovery import HOLD, FeedInterruption
 from .guarded import GuardedReplay
 from .matching import Band, Market
 from .port import LOCAL, require_capabilities
@@ -42,13 +43,24 @@ class Scenario:
     case: str
     stress_fraction: D = D("0.10")
 
+    interruption: FeedInterruption | None = None
+
+    def with_interruption(self, plan: FeedInterruption):
+        updated = replace(self, interruption=plan)
+        return replace(
+            updated, run=self.run.model_copy(update={"risk_profile": updated.profiles()[0]})
+        )
+
     def profiles(self):
+        risk = h(
+            "risk",
+            self.limits,
+            self.policy.model_dump(exclude={"schedules", "fixed", "rms_charge"}),
+        )
+        if self.interruption is not None:
+            risk = h("research-feed-v1", risk, self.interruption)
         return (
-            h(
-                "risk",
-                self.limits,
-                self.policy.model_dump(exclude={"schedules", "fixed", "rms_charge"}),
-            ),
+            risk,
             self.policy.fee_profile(),
             h(
                 "venue",
@@ -61,6 +73,10 @@ class Scenario:
 
     def validate(self, feed):
         r = RunSpec.model_validate(self.run)
+        if self.interruption is not None:
+            FeedInterruption.model_validate(self.interruption.model_dump()).validate_session(
+                self.market.session, r.clock
+            )
         Market.model_validate(self.market)
         Limits.model_validate(self.limits)
         Policy.model_validate(self.policy)
@@ -247,6 +263,8 @@ class Session:
             for t in (b.published, b.effective, b.until)
             if self.session.open_at <= t <= self.end
         )
+        if scenario.interruption is not None:
+            self.calendar.update(scenario.interruption.times())
         binding = h(
             "session", feed.digest, self.spec, scenario.market, scenario.policy, scenario.limits
         )
@@ -480,6 +498,15 @@ class Session:
             ).rowcount:
                 raise ValueError("Not a resumable checkpoint")
         j.advance(at)
+        interruption = self.scenario.interruption
+        if interruption and at == interruption.disconnected_at:
+            with j.write():
+                j.block(HOLD)
+                j.log("RUN", "FEED_DISCONNECTED")
+                self.block_activations(HOLD, all_pending=True)
+        if interruption and at == interruption.reconnected_at:
+            with j.write():
+                j.log("RUN", "FEED_RECONNECTED")
         if at in self.cutoffs:
             start = self.cutoffs[at]
             # Settle the entire minute before any strategy or child can observe it.
@@ -489,10 +516,18 @@ class Session:
             j.deliver()
             j.emit_marks()
         plan = j.monitor()
+        if interruption and at == interruption.resume_at:
+            outcome = interruption.recovery_check(self)
+            with j.write():
+                j.log("RUN", outcome)
+                if outcome == "FEED_RESUMED":
+                    j.block(HOLD, False)
         if plan.reason:
             with j.write():
                 self.block_activations(plan.reason)
-        elif not j.db.execute("SELECT 1 FROM blocks WHERE code='SCANNER_FAILURE'").fetchone():
+        elif not j.db.execute(
+            "SELECT 1 FROM blocks WHERE code IN ('SCANNER_FAILURE', ?)", (HOLD,)
+        ).fetchone():
             if at in self.decisions:
                 self.decide()
             self.activate()

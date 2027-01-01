@@ -19,6 +19,7 @@ from .events import (
     canonical,
     parse_line,
 )
+from .feed_recovery import HOLD
 from .matching import short_stress
 from .run import external_id, h
 from .stores import stamp
@@ -278,7 +279,7 @@ def finalize(session, *, interrupted=False):
         return {r[0] for r in j.db.execute("SELECT code FROM blocks")}
 
     blocks = read_blocks()
-    fee_safe = {*CAP_CONTROLS, "SCANNER_FAILURE"}
+    fee_safe = {*CAP_CONTROLS, "SCANNER_FAILURE", HOLD}
     if not issues and blocks <= fee_safe:
         j.finalize_fees()
         # The final fee adjustment can itself cross a cap or cause a deficit.
@@ -286,6 +287,8 @@ def finalize(session, *, interrupted=False):
     if blocks - fee_safe:
         issues.append("blocked")
     controls = tuple(code for code in CAP_CONTROLS if code in blocks)
+    if HOLD in blocks:
+        issues.append(HOLD)
     if "SCANNER_FAILURE" in blocks:
         issues.append("SCANNER_FAILURE")
     b = j.balance()
@@ -349,6 +352,14 @@ def finalize(session, *, interrupted=False):
         episodes=[dict(r) for r in j.db.execute("SELECT * FROM episodes ORDER BY id")],
         slots=j.venue.db.execute("SELECT count(*) FROM evaluations").fetchone()[0],
     )
+    if session.scenario.interruption is not None:
+        report["feed_events"] = [
+            dict(at=at, reason=reason)
+            for at, reason in j.db.execute(
+                "SELECT at,reason FROM control_log WHERE symbol='RUN' "
+                "AND reason GLOB 'FEED_*' ORDER BY id"
+            )
+        ]
     if interrupted:
         report["interrupted_at"] = attempted
         report["completed_through"] = stamp(session.done) if session.done else None

@@ -1470,6 +1470,34 @@ canonical payload, including empty sequences, escaped text, Unicode,
 typed values, malformed rows and a real scanner report. Memory and
 latency measurements are diagnostic and depend on the host.
 
+## M2.5.19 synthetic research feed interruption
+
+Use `paired(feed, commit).with_interruption(FeedInterruption(...))` with
+`FeedInterruption` from `trading.simulation.feed_recovery`. The optional
+plan binds a single disconnect, optional reconnect and optional explicit
+resume request to the replay identity. Use UTC timestamps within one
+continuous session and the default decision clock.
+
+At `disconnected_at` the replay vetoes queued activations, including ones
+due at that instant. The monitor requests cancellation of working entries.
+The simulated venue still has its own market observations. Settlement,
+protection and scheduled exits continue under normal venue constraints.
+A cancellation request cannot undo a fill.
+
+At `reconnected_at` entries remain disabled. At `resume_at`, a decision
+tick, the replay reconciles orders and positions and requires a flat book,
+no reservations or other blocks, and an open entry window. The paired
+RSI(2) fixture requires three full minutes starting at or after reconnect.
+Every symbol must have a ready snapshot with no gaps since the open.
+Backfill is eligible only if available by that tick. A denied request
+cannot retry automatically. The report records `feed_events` and an
+unresolved hold leaves the session `INCOMPLETE_CRITICAL` even when flat.
+
+Run `uv run --locked --offline pytest -q tests/test_feed_recovery.py`.
+This models a research disconnect with retained synthetic history. Broker
+outages, live transport behavior and historical data acceptance remain
+outside this rehearsal.
+
 ## M2.5.5 historical quality reports
 
 Run `uv run --locked pytest -q tests/test_quality_report.py tests/test_ingestion.py`.
